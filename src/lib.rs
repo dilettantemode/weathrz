@@ -23,4 +23,5 @@ pub mod scene;
 pub mod shutdown;
 pub mod text;
 pub mod theme;
+pub mod update_check;
 pub mod weather;

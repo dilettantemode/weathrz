@@ -62,6 +62,8 @@ pub struct Config {
     pub fps: Option<i64>,
     #[serde(default, deserialize_with = "lenient_count")]
     pub idle_fps: Option<i64>,
+    #[serde(default)]
+    pub update_check: Option<bool>,
 }
 
 fn default_theme() -> String {
@@ -345,6 +347,11 @@ impl Config {
         }
 
         Ok(())
+    }
+
+    /// Whether to look for a newer GitHub release at startup (on unless set to false).
+    pub fn update_check(&self) -> bool {
+        self.update_check.unwrap_or(true)
     }
 
     pub fn normalized_theme(&self) -> &str {

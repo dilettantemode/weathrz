@@ -156,6 +156,12 @@ hide_hud = false
 # Run silently without startup messages (errors still shown)
 silent = false
 
+# At startup, ask GitHub for the latest weathrz release in the background; when it is
+# newer than the running one, a notice prints after you quit and asks "Update now?".
+# Yes builds the release with cargo and replaces the binary (as --self-update does).
+# Off with --silent, and never run for --line, --json or the listing flags.
+update_check = true
+
 # Trees beside the house: "auto" picks them from the latitude (a round shade tree and a
 # fruit tree up to 55°, firs above); or force "tropical", "temperate", "cold" or "dry"
 # (saguaro cacti). Temperate trees lose their leaves below freezing, and every tree's
@@ -490,6 +496,9 @@ weathrz --hide-hud
 
 # Run silently (suppress non-error output)
 weathrz --silent
+
+# Update to the latest GitHub release (builds it with cargo, replaces this binary)
+weathrz --self-update
 
 # Combine flags
 weathrz --imperial --auto-location
