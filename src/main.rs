@@ -14,13 +14,46 @@ use weathr::animation::flyers::{catalogue, settings::FlyerSettings};
 use weathr::cli::{self, Cli};
 use weathr::clock::{Clock, parse_date_arg};
 use weathr::shutdown::Shutdown;
-use weathr::{app, config, events, geolocation, hide, places, render, text, theme, weather};
+use weathr::{
+    app, config, events, geolocation, hide, places, render, text, theme, update_check, weather,
+};
 
 const LINE_GREETING_TURN_SECS: i64 = 60;
+/// How long to wait at exit for an update check still in flight before giving up on it.
+const UPDATE_NOTICE_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
 
 fn info(silent: bool, msg: &str) {
     if !silent {
         println!("{}", msg);
+    }
+}
+
+async fn self_update() {
+    eprintln!("Checking GitHub for a newer weathrz...");
+    match update_check::check().await {
+        Ok(Some(update)) => {
+            eprintln!("{}", update.notice());
+            install_update(&update);
+        }
+        Ok(None) => eprintln!(
+            "weathrz {} is the latest release.",
+            env!("CARGO_PKG_VERSION")
+        ),
+        Err(message) => {
+            eprintln!("--self-update: {message}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn install_update(update: &update_check::Update) {
+    match update_check::install(update) {
+        Ok(path) => eprintln!("Updated {} to weathrz {}.", path.display(), update.latest),
+        Err(message) => {
+            eprintln!("Update failed: {message}");
+            eprintln!("To update by hand: {}", update.manual_command());
+            std::process::exit(1);
+        }
     }
 }
 
@@ -66,6 +99,11 @@ async fn main() -> io::Result<()> {
 
     if cli.list_flyers {
         println!("{}", catalogue::format_listing());
+        return Ok(());
+    }
+
+    if cli.self_update {
+        self_update().await;
         return Ok(());
     }
 
@@ -442,6 +480,11 @@ async fn main() -> io::Result<()> {
     let mut theme_registry = ThemeRegistry::new();
     theme_registry.activate_resolved(resolved_theme);
 
+    // Look for a newer release while the scene runs; the notice prints after exit so it
+    // never lands in the alternate screen.
+    let update_check =
+        (config.update_check() && !config.silent).then(|| tokio::spawn(update_check::check()));
+
     let mut renderer = match TerminalRenderer::new() {
         Ok(r) => r,
         Err(e) => {
@@ -539,6 +582,17 @@ async fn main() -> io::Result<()> {
     let result = app.run(&mut renderer, &shutdown).await;
 
     renderer.cleanup()?;
+
+    if let Some(handle) = update_check {
+        if let Ok(Ok(Ok(Some(update)))) = tokio::time::timeout(UPDATE_NOTICE_WAIT, handle).await {
+            eprintln!("{}", update.notice());
+            if update_check::offer() {
+                install_update(&update);
+            } else {
+                eprintln!("Run `weathrz --self-update` whenever you want it.");
+            }
+        }
+    }
 
     if let Err(e) = result {
         eprintln!("Application error: {}", e);

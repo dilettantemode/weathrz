@@ -170,6 +170,12 @@ pub struct Cli {
 
     #[arg(
         long,
+        help = "Check GitHub for a newer release; if there is one, build it with cargo and replace this binary"
+    )]
+    pub self_update: bool,
+
+    #[arg(
+        long,
         value_name = "AQI",
         value_parser = clap::value_parser!(u16).range(0..=500),
         help = "Preview a fixed US AQI reading (0-500) instead of fetching air quality"
@@ -281,6 +287,11 @@ mod tests {
             Cli::try_parse_from(["weathr", "--list-flyers"])
                 .unwrap()
                 .list_flyers
+        );
+        assert!(
+            Cli::try_parse_from(["weathr", "--self-update"])
+                .unwrap()
+                .self_update
         );
         let unknown = Cli::try_parse_from(["weathr", "--flyer", "jumbo"])
             .err()
