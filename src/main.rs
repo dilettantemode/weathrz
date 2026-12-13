@@ -583,14 +583,20 @@ async fn main() -> io::Result<()> {
 
     renderer.cleanup()?;
 
-    if let Some(handle) = update_check {
-        if let Ok(Ok(Ok(Some(update)))) = tokio::time::timeout(UPDATE_NOTICE_WAIT, handle).await {
-            eprintln!("{}", update.notice());
-            if update_check::offer() {
-                install_update(&update);
-            } else {
-                eprintln!("Run `weathrz --self-update` whenever you want it.");
-            }
+    let update = match update_check {
+        Some(handle) => match tokio::time::timeout(UPDATE_NOTICE_WAIT, handle).await {
+            Ok(Ok(Ok(Some(update)))) => Some(update),
+            _ => None,
+        },
+        None => None,
+    };
+    if let Some(update) = &update {
+        eprintln!("{}", update.notice());
+        // Only offer after a clean quit: an app error must not be buried under a build.
+        if result.is_ok() && update_check::offer(&shutdown).await {
+            install_update(update);
+        } else {
+            eprintln!("Run `weathrz --self-update` whenever you want it.");
         }
     }
 

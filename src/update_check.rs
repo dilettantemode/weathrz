@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use crate::shutdown::Shutdown;
+
 pub const RELEASES_URL: &str = "https://github.com/dilettantemode/weathrz/releases/latest";
 const REPO_GIT: &str = "https://github.com/dilettantemode/weathrz";
 const LATEST_API: &str = "https://api.github.com/repos/dilettantemode/weathrz/releases/latest";
@@ -98,34 +100,87 @@ fn parse(version: &str) -> Option<(u64, u64, u64)> {
 }
 
 /// Asks "Update now? [y/N]" when both ends are a terminal; anything but yes is no.
-pub fn offer() -> bool {
-    if !io::stdin().is_terminal() || !io::stderr().is_terminal() {
+/// Skipped when the app was ended by a signal, and Ctrl-C at the prompt answers no:
+/// the app's signal handlers stay installed, so the read runs on its own thread and the
+/// prompt watches the shutdown flag those handlers set.
+pub async fn offer(shutdown: &Shutdown) -> bool {
+    if shutdown.is_requested() || !io::stdin().is_terminal() || !io::stderr().is_terminal() {
         return false;
     }
     eprint!("Update now? [y/N] ");
     let _ = io::stderr().flush();
-    let mut answer = String::new();
-    if io::stdin().lock().read_line(&mut answer).is_err() {
-        return false;
+    let (send, mut answer) = tokio::sync::oneshot::channel();
+    // A plain thread, not spawn_blocking: the runtime would wait for a read still
+    // pending at exit, and a plain thread ends with the process.
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let _ = send.send(io::stdin().lock().read_line(&mut line).map(|_| line));
+    });
+    loop {
+        tokio::select! {
+            line = &mut answer => return matches!(line, Ok(Ok(line)) if is_yes(&line)),
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {
+                if shutdown.is_requested() {
+                    eprintln!();
+                    return false;
+                }
+            }
+        }
     }
-    is_yes(&answer)
 }
 
 fn is_yes(answer: &str) -> bool {
     matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
 }
 
-/// Builds the release with cargo into a scratch folder, then replaces the running
-/// binary with it. Returns the path that was replaced.
+/// Builds the release with cargo into a private scratch folder, then replaces the
+/// running binary with it. Returns the path that was replaced.
 pub fn install(update: &Update) -> Result<PathBuf, String> {
     let exe = std::env::current_exe()
         .and_then(|path| path.canonicalize())
         .map_err(|e| format!("cannot find the running weathrz: {e}"))?;
-    let scratch = std::env::temp_dir().join(format!("weathrz-update-{}", std::process::id()));
+    // Fail before a build that takes minutes, not after it.
+    check_writable(&exe)?;
+    let scratch = private_dir()?;
     let result = build(update, &scratch).and_then(|built| replace(&built, &exe));
     let _ = std::fs::remove_dir_all(&scratch);
     result?;
     Ok(exe)
+}
+
+fn staged_path(exe: &Path) -> Result<PathBuf, String> {
+    let dir = exe
+        .parent()
+        .ok_or_else(|| format!("{} has no parent folder", exe.display()))?;
+    Ok(dir.join(format!(".{BIN}.update-{}", std::process::id())))
+}
+
+fn check_writable(exe: &Path) -> Result<(), String> {
+    let probe = staged_path(exe)?;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .map_err(|e| format!("cannot write beside {}: {e}", exe.display()))?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
+}
+
+/// A fresh build root only this user can enter. `create_dir` fails when the name
+/// already exists (a planted folder or symlink), so nobody can pre-seed what is built.
+fn private_dir() -> Result<PathBuf, String> {
+    let dir = std::env::temp_dir().join(format!(
+        "weathrz-update-{}-{:016x}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder
+        .create(&dir)
+        .map_err(|e| format!("cannot create a build folder {}: {e}", dir.display()))?;
+    Ok(dir)
 }
 
 fn build(update: &Update, root: &Path) -> Result<PathBuf, String> {
@@ -156,10 +211,7 @@ fn build(update: &Update, root: &Path) -> Result<PathBuf, String> {
 /// Copies `new` beside `exe` and renames it over `exe`, so the swap is atomic and a
 /// failed copy leaves the old binary untouched.
 fn replace(new: &Path, exe: &Path) -> Result<(), String> {
-    let dir = exe
-        .parent()
-        .ok_or_else(|| format!("{} has no parent folder", exe.display()))?;
-    let staged = dir.join(format!(".{BIN}.update-{}", std::process::id()));
+    let staged = staged_path(exe)?;
     let fail = |what: &str, e: io::Error| {
         let _ = std::fs::remove_file(&staged);
         format!("cannot {what} {}: {e}", exe.display())
@@ -168,11 +220,17 @@ fn replace(new: &Path, exe: &Path) -> Result<(), String> {
     if let Ok(meta) = std::fs::metadata(exe) {
         let _ = std::fs::set_permissions(&staged, meta.permissions());
     }
-    // Windows will not rename over a running executable, but it will move it aside.
+    // Windows will not rename over a running executable, but it will move it aside;
+    // put it back if the swap then fails, so weathrz is never left missing.
     if cfg!(windows) {
         let old = exe.with_extension("old.exe");
         let _ = std::fs::remove_file(&old);
         std::fs::rename(exe, &old).map_err(|e| fail("move aside", e))?;
+        if let Err(e) = std::fs::rename(&staged, exe) {
+            let _ = std::fs::rename(&old, exe);
+            return Err(fail("replace", e));
+        }
+        return Ok(());
     }
     std::fs::rename(&staged, exe).map_err(|e| fail("replace", e))
 }
@@ -236,6 +294,32 @@ mod tests {
         for no in ["", "\n", "n", "no", "yep", "sure"] {
             assert!(!is_yes(no), "{no:?}");
         }
+    }
+
+    #[test]
+    fn build_folder_is_fresh_and_private() {
+        let dir = private_dir().unwrap();
+        let other = private_dir().unwrap();
+        assert_ne!(dir, other);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&dir).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+        std::fs::remove_dir(&dir).unwrap();
+        std::fs::remove_dir(&other).unwrap();
+    }
+
+    #[test]
+    fn writable_check_leaves_nothing_behind() {
+        let dir = std::env::temp_dir().join(format!("weathrz-probe-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("weathrz");
+        std::fs::write(&exe, "x").unwrap();
+        check_writable(&exe).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
