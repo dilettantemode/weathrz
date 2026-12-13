@@ -1,3 +1,6 @@
 /target
 /result
 dist
+
+# Local secrets (GH_TOKEN etc.)
+.env
