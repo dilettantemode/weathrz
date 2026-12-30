@@ -1,0 +1,38 @@
+/// What the holiday tests share.
+namespace weathrz.animation
+
+const HOLIDAY_PANE: Size = Size { width: 110, height: 32 }
+const WIDE_PANE: Size = Size { width: 200, height: 32 }
+const HOLIDAY_DOOR: weathrz.scene.DoorAnchor = weathrz.scene.DoorAnchor { x: 39, width: 4, ground_y: 25 }
+
+/// The holidays that are on in a country at an hour, by the built-in list.
+priv fn holidays_on(country: str, year: i32, month: u32, day: u32, hour: u32) -> weathrz.events.ActiveEvents {
+    let settings = weathrz.events.EventSettings.in_country(country)
+    weathrz.events.resolve(weathrz.time.Civil.of(year, month, day, hour, 0), settings)
+}
+
+priv fn date_of(year: i32, month: u32, day: u32) -> std.time.Date {
+    weathrz.time.Civil.of(year, month, day, 0, 0).date()
+}
+
+priv fn different_letters(cells: [Placed]) -> u64 {
+    let seen: Set<u32> = Set.new()
+    for cell in cells { let _ = seen.insert(cell.letter) }
+    seen.len()
+}
+
+/// Each drawn character has a known colour letter behind it, and no letter stands alone.
+priv fn assert_holiday_mask_fits(art: str, mask: str) {
+    let art_rows = art.lines()
+    let mask_rows = mask.lines()
+    assert art_rows.len() == mask_rows.len()
+    for y in 0..art_rows.len() {
+        let chars = weathrz.util.chars(art_rows[y].trim_end())
+        let letters = weathrz.util.chars(mask_rows[y].trim_end())
+        assert chars.len() == letters.len()
+        for x in 0..chars.len() {
+            assert (chars[x] == ' ') == (letters[x] == ' ')
+            assert letters[x] == ' ' || std.slice.any(MASK_LETTERS) { known => known == letters[x] }
+        }
+    }
+}

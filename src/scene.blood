@@ -1,0 +1,56 @@
+/// The house, its yard and the ground: what the weather happens to.
+namespace weathrz.scene
+
+@derive(Copy, Eq, Show)
+pub struct Point { pub x: u16, pub y: u16 }
+
+@derive(Copy, Eq, Show)
+pub struct DoorAnchor { pub x: u16, pub width: u16, pub ground_y: u16 }
+
+/// Where the parts of the scene ended up at this pane size.
+@derive(Copy, Eq, Show)
+pub struct SceneLayout {
+    pub ground_y: u16
+    pub skyline_y: u16
+    pub chimney: Option<Point>
+    pub door: Option<DoorAnchor>
+    pub width: u16
+    pub height: u16
+}
+
+@derive(Copy, Eq, Show)
+pub enum Climate { Tropical, Temperate, Cold, Dry }
+
+@derive(Copy, Eq, Show)
+pub enum TreesSetting { Auto, Fixed { climate: Climate } }
+
+@derive(Copy, Eq, Show)
+pub enum Tree { Round, Fruit, Fir, SnowyFir, Bare, Saguaro, TallSaguaro }
+
+@derive(Copy, Eq)
+pub struct Yard {
+    pub wind_kmh: f32 = 0.0
+    /// Below 0 the wind blows toward the west.
+    pub toward_east: f32 = 0.0
+    pub frame: u64 = 0
+    pub wet: bool = false
+    /// A parade needs the road, so the pond and the flowers make way.
+    pub road: bool = false
+    /// Picks this place's flowers.
+    pub seed: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub struct Garden {
+    pub main: Tree
+    pub second: Tree
+    pub sway: i16
+    pub ornaments: Option<u64>
+    pub yard: Yard
+}
+
+pub struct SceneContext {
+    pub colors: view weathrz.theme.ElementColors
+    pub garden: Garden
+    pub glow_windows: bool
+}

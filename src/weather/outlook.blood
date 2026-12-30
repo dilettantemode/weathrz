@@ -1,0 +1,52 @@
+/// What the next twelve hours hold: rain on the way, rain that stops, or neither.
+namespace weathrz.weather
+
+const RAIN_LIKELY: u8 = 50
+const DRY_LIKELY: u8 = 30
+const OUTLOOK_WINDOW: i64 = 13 * weathrz.time.HOUR
+
+/// A missing time means within the current hour.
+@derive(Copy, Eq)
+pub enum Outlook {
+    Rain { from: Option<weathrz.time.Civil>, probability: u8, storm: bool }
+    DryFrom { at: Option<weathrz.time.Civil> }
+    StaysWet
+    StaysDry
+}
+
+/// Reads a forecast's `2026-10-21T11:40`.
+pub fn parse_hour(text: str) -> Option<weathrz.time.Civil> {
+    let parts = text.split("T")
+    if parts.len() != 2 || parts[1].count(":") != 1 { return .None }
+    let date = std.time.parse_date(parts[0]) catch { std.Malformed { .. } => return .None }
+    let tod = weathrz.time.Tod.parse(parts[1])?
+    .Some(weathrz.time.Civil.at(date, tod.hour(), tod.minute(), 0))
+}
+
+/// `points` are hourly and each is stamped with the end of its hour. Nothing comes back when the
+/// time can't be read or no hour ahead says how likely rain is.
+pub fn outlook(reading_time: str, raining: bool, points: [HourPoint]) -> Option<Outlook> {
+    let now = parse_hour(reading_time)?
+    let first: Option<Outlook> = .None
+    let known = false
+    for point in points {
+        let .Some(end) = parse_hour(point.time) else { continue }
+        if end <= now || end > now.plus(OUTLOOK_WINDOW) { continue }
+        if first is .Some(.Rain { from, probability, .. }) && point.code >= 95 && point.code <= 99 {
+            return .Some(.Rain { from, probability, storm: true })
+        }
+        let .Some(chance) = point.probability else { continue }
+        known = true
+        if first is .Some(_) { continue }
+        let start = end.plus(-weathrz.time.HOUR)
+        let from: Option<weathrz.time.Civil> = if start > now { .Some(start) } else { .None }
+        if raining {
+            if chance < DRY_LIKELY { first = .Some(.DryFrom(from)) }
+        } else if chance >= RAIN_LIKELY {
+            first = .Some(.Rain { from, probability: chance, storm: point.code >= 95 && point.code <= 99 })
+        }
+    }
+    if !known { return .None }
+    if first is .Some(_) { return first }
+    .Some(if raining { .StaysWet } else { .StaysDry })
+}

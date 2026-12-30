@@ -1,0 +1,128 @@
+namespace weathrz.animation
+
+/// Clouds after their first frame over a pane without wind.
+priv fn clouds_over(width: u16, height: u16, cover: Cover, mut rng: weathrz.rng.Rng) -> Clouds {
+    let clouds = Clouds.new(width, height)
+    weather_clouds(mut clouds, cover, mut rng)
+    clouds
+}
+
+/// A frame of clouds under a reading that gives this cover.
+priv fn weather_clouds(mut clouds: Clouds, cover: Cover, mut rng: weathrz.rng.Rng) {
+    let stage = Stage.new(clouds.size.width, clouds.size.height)
+    let condition: weathrz.weather.WeatherCondition = match cover {
+        .Clear => .Clear
+        .Partly => .PartlyCloudy
+        .Cloudy => .Cloudy
+        .Deck => .Overcast
+    }
+    stage.state.update_weather(weathrz.weather.WeatherData { condition, ..clear_weather() })
+    let commands = FrameCommands {}
+    clouds.update(stage.context(), mut rng, mut commands)
+}
+
+test "a jet crosses in front of far clouds and behind near ones" {
+    let sky = weathrz.render.Color.Rgb { r: 40, g: 70, b: 120 }
+    for near in [false, true] {
+        let r = weathrz.render.Renderer.headless_truecolor(30, 12)
+        r.paint_backdrop(Vec.filled(12, sky))
+        r.render_char(5, 4, '=', .White)
+        r.protect(5, 4)
+        let shape = cloud_shape(["    .--.", " .-(    ).", "(___.__)_)"])
+        draw_cloud(mut r, Cloud { x: 0.0, y: 3.0, kind: 0, near, color: .Reset }, shape, false)
+        assert (r.cell_at(5, 4).0 == '=') == !near
+    }
+}
+
+test "a mirrored cloud turns its brackets round" {
+    assert mirrored(["    .--.", " .-(    ).", "(___.__)_)"]) == ["  .--.", ".(    )-.", "(_(__.___)"]
+}
+
+test "the weather sets the cover" {
+    assert cover_of(.Some(.Clear), false) == .Clear
+    assert cover_of(.Some(.PartlyCloudy), false) == .Partly
+    assert cover_of(.Some(.Cloudy), false) == .Cloudy
+    assert cover_of(.Some(.Rain), true) == .Deck
+    assert cover_of(.None, false) == .Partly
+}
+
+test "a deck fills the top of the sky without overlaps" {
+    for seed in 1..12u64 {
+        for height in [32u16, 40] {
+            let rng = weathrz.rng.Rng.from_seed(seed)
+            let s = clouds_over(120, height, .Deck, mut rng)
+            assert is_closed(covered_columns(s))
+            while s.clouds.try_pop() is .Some(cloud) {
+                assert cloud.y.to_u16() + s.shapes[cloud.kind].rows.len().to_u16() <= deck_floor(height)
+                assert !is_crowded(s, cloud)
+            }
+        }
+    }
+}
+
+test "a clear sky shows each shape once" {
+    let rng = weathrz.rng.Rng.from_seed(3)
+    let s = clouds_over(150, 40, .Clear, mut rng)
+    let shapes: Set<u64> = Set.new()
+    for cloud in s.clouds { let _ = shapes.insert(cloud.kind / 2) }
+    assert s.clouds.len() > 0
+    assert shapes.len() == s.clouds.len()
+}
+
+test "clouds drift with the east-west wind" {
+    assert cloud_drift(0.0, 0.0) == CALM_DRIFT
+    assert (cloud_drift(10.0, 90.0) + 0.05).abs() < 1e-4
+    assert (cloud_drift(30.0, 270.0) - 0.15).abs() < 1e-4
+    assert cloud_drift(20.0, 0.0) == CALM_DRIFT
+    assert (cloud_drift(1.0, 90.0) + CALM_DRIFT).abs() < 1e-6
+    assert cloud_drift(40.0, 270.0) > cloud_drift(20.0, 270.0)
+    for direction in [359.0f32, 1.0, 179.0, 181.0, 5.0, 355.0] { assert cloud_drift(30.0, direction) == CALM_DRIFT }
+    assert cloud_drift(30.0, 20.0) < 0.0
+    assert cloud_drift(30.0, 340.0) > CALM_DRIFT
+}
+
+/// The shortest way any cloud moves in one frame of west wind.
+priv fn slowest_move(kmh: f32, mut rng: weathrz.rng.Rng) -> f32 {
+    let s = clouds_over(110, 32, .Clear, mut rng)
+    s.on_wind(Wind { speed_kmh: kmh, direction_deg: 270.0 })
+    let before: Vec<f32> = s.clouds.map { c => c.x }
+    weather_clouds(mut s, .Clear, mut rng)
+    let slowest = std.f32.INFINITY
+    for i in 0..std.num.min(before.len(), s.clouds.len()) { slowest = slowest.min(s.clouds[i].x - before[i]) }
+    slowest
+}
+
+test "a stronger wind moves the clouds faster" {
+    let rng = weathrz.rng.Rng.from_seed(1)
+    let gentle = slowest_move(10.0, mut rng)
+    let strong = slowest_move(30.0, mut rng)
+    assert gentle > 0.0
+    assert strong > 2.0 * gentle
+    assert strong < 0.2
+}
+
+test "a cloud's first colour follows the condition" {
+    let tiers: [weathrz.render.Color; 3] = [.Ansi(0), .Ansi(1), .Ansi(2)]
+    assert cloud_tint(.Some(.Clear), tiers) == tiers[0]
+    assert cloud_tint(.Some(.PartlyCloudy), tiers) == tiers[1]
+    assert cloud_tint(.Some(.Overcast), tiers) == tiers[2]
+    assert cloud_tint(.None, tiers) == tiers[2]
+}
+
+test "only a clear day keeps the clouds' first colour" {
+    let tiers: [weathrz.render.Color; 3] = [.Ansi(0), .Ansi(1), .Ansi(2)]
+    let cases: [(weathrz.weather.WeatherCondition, u64); 2] = [(.Clear, 0), (.PartlyCloudy, 2)]
+    for (condition, settled) in cases {
+        let stage = Stage.new(110, 32)
+        stage.colors.clouds = tiers
+        stage.state.update_weather(weathrz.weather.WeatherData { condition, ..clear_weather() })
+        let rng = weathrz.rng.Rng.from_seed(1)
+        let s = Clouds.new(110, 32)
+        let commands = FrameCommands {}
+        s.update(stage.context(), mut rng, mut commands)
+        let first = s.clouds.len()
+        s.update(stage.context(), mut rng, mut commands)
+        assert first > 0
+        for i in 0..first { assert s.clouds[i].color == tiers[settled] }
+    }
+}

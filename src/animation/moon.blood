@@ -1,0 +1,230 @@
+/// The moon, lit from the side the sun is on.
+namespace weathrz.animation
+
+const HARVEST: weathrz.render.Rgb = weathrz.render.Rgb { r: 250, g: 214, b: 140 }
+const HARVEST_SHARE: f32 = 0.55
+/// A moon thinner than this share is not seen.
+const THINNEST_MOON: f64 = 0.02
+const MOON_BODY: u32 = '~'
+/// The light is judged no nearer to the rim than this.
+const MOON_RIM: f64 = 0.97
+const RADIANS_PER_DEGREE: f64 = std.f64.PI / 180.0
+
+/// Where the drawing in `assets/moon/full.txt` has its middle, and how far it reaches from there.
+pub const MOON_WIDTH: u16 = 15
+const MOON_ROWS: u16 = 6
+const MOON_CENTRE_X: f64 = 9.0
+const MOON_CENTRE_Y: f64 = 2.5
+const MOON_RADIUS_X: f64 = 5.5
+const MOON_RADIUS_Y: f64 = 3.0
+
+/// Every quadrant block; bit 0..3 of the index says which quarters are lit.
+const MOON_QUADRANTS: [u32; 16] = [
+    ' ', '▘', '▝', '▀', '▖', '▌', '▞', '▛', '▗', '▚', '▐', '▜', '▄', '▙', '▟', '█',
+]
+const QUARTERS: [(f64, f64); 4] = [(-0.25, -0.25), (0.25, -0.25), (-0.25, 0.25), (0.25, 0.25)]
+const THIRD: f64 = 1.0 / 3.0
+const SIXTHS: [(f64, f64); 6] = [
+    (-0.25, -THIRD), (0.25, -THIRD), (-0.25, 0.0), (0.25, 0.0), (-0.25, THIRD), (0.25, THIRD),
+]
+
+/// The block with the sixths in `bits` lit, bit 0 at the top left, then rightwards and down.
+priv fn sextant(bits: u32) -> u32 {
+    match bits {
+        0 => ' '
+        21 => '▌'
+        42 => '▐'
+        63 => '█'
+        _ => 0x1FB00 + bits - 1 - (if bits > 42 { 2 } else if bits > 21 { 1 } else { 0 })
+    }
+}
+
+/// Where the moon hangs when nobody knows where it really is.
+pub fn moon_anchor(width: u16, height: u16) -> (u16, u16) {
+    (std.num.min(width / 4 * 3, weathrz.util.less16(width, 15)), std.num.max(height / 4, 2))
+}
+
+/// The nearest of the eight named phases, 0 for a new moon.
+pub fn phase_step(phase: f64) -> u64 { (phase * 8.0).round().to_u64() % 8 }
+
+/// How much of the disc is lit, 0 to 1.
+priv fn lit_fraction(elongation_deg: f64) -> f64 { (1.0 - (elongation_deg * RADIANS_PER_DEGREE).cos()) / 2.0 }
+
+/// The side a waxing or waning moon is lit on in a picture book, as a limb angle.
+priv fn textbook_limb(phase: f64, southern: bool) -> f64 {
+    if (phase.rem_euclid(1.0) < 0.5) != southern { 270.0 } else { 90.0 }
+}
+
+/// How the moon stands to the sun: how far away, and which edge faces it.
+@derive(Copy, Eq)
+pub struct Disc { pub elongation_deg: f64, pub limb_deg: f64 }
+
+@derive(Copy, Eq)
+struct MoonCell { dx: u16, dy: u16, ch: u32 }
+
+/// The direction the light comes from.
+@derive(Copy)
+struct Sunlight { x: f64, y: f64, z: f64 }
+
+priv fn sunlight(disc: Disc) -> Sunlight {
+    let phase_angle = (180.0 - disc.elongation_deg.rem_euclid(360.0)) * RADIANS_PER_DEGREE
+    let limb = disc.limb_deg * RADIANS_PER_DEGREE
+    let side = phase_angle.sin().abs()
+    Sunlight { x: side * -limb.sin(), y: side * limb.cos(), z: phase_angle.cos() }
+}
+
+/// Whether the light reaches the point `(u, v)` of a round moon with radius 1.
+priv fn is_lit(sun: Sunlight, u: f64, v: f64) -> bool {
+    let reach = (u * u + v * v).sqrt()
+    let (x, y) = if reach > MOON_RIM { (u * MOON_RIM / reach, v * MOON_RIM / reach) } else { (u, v) }
+    let z = (1.0 - x * x - y * y).max(0.0).sqrt()
+    x * sun.x + y * sun.y + z * sun.z > 0.0
+}
+
+/// The stroke between light and dark, and whether it lies flat.
+priv fn terminator(disc: Disc, sun: Sunlight) -> (u32, bool) {
+    let dx = -sun.x
+    let dy = -sun.y
+    let across = (dx * MOON_RADIUS_X).abs()
+    let up = (dy * MOON_RADIUS_Y * 2.0).abs()
+    let share = lit_fraction(disc.elongation_deg)
+    if across >= 2.0 * up {
+        if share >= 0.4 && share <= 0.6 { return (':', false) }
+        (if (share < 0.4) == (dx < 0.0) { ')' } else { '(' }, false)
+    } else if up >= 2.0 * across {
+        (if (share < 0.5) == (dy > 0.0) { '_' } else { '-' }, true)
+    } else {
+        (if (dx > 0.0) == (dy > 0.0) { '\\' } else { '/' }, false)
+    }
+}
+
+/// The rows of the full moon's drawing.
+priv fn moon_art() -> Vec<Vec<u32>> { weathrz.assets.MOON_FULL.lines().map { row => weathrz.util.chars(row) } }
+
+priv fn in_art(art: [Vec<u32>], x: u64, y: u64) -> bool { y < art.len() && x < art[y].len() && art[y][x] != ' ' }
+
+/// The drawing with its dark part blanked and a stroke along the edge of the light.
+priv fn drawn_moon(disc: Disc, art: [Vec<u32>]) -> Vec<MoonCell> {
+    let sun = sunlight(disc)
+    let (edge, flat) = terminator(disc, sun)
+    let out: Vec<MoonCell> = Vec.with_capacity(MOON_WIDTH.to_u64() * MOON_ROWS.to_u64())
+    for y in 0..art.len() {
+        for x in 0..art[y].len() {
+            let ch = art[y][x]
+            if ch == ' ' { continue }
+            let shown: u32 = if !art_cell_lit(sun, x, y) {
+                ' '
+            } else if ch != MOON_BODY {
+                ch
+            } else {
+                let (before, after) = if flat { ((x, y - 1), (x, y + 1)) } else { ((x - 1, y), (x + 1, y)) }
+                if turns_dark(art, sun, before) || turns_dark(art, sun, after) { edge } else { ' ' }
+            }
+            out.push(MoonCell { dx: x.to_u16(), dy: y.to_u16(), ch: shown })
+        }
+    }
+    out
+}
+
+priv fn art_cell_lit(sun: Sunlight, x: u64, y: u64) -> bool {
+    is_lit(sun, (x.to_f64() - MOON_CENTRE_X) / MOON_RADIUS_X, (MOON_CENTRE_Y - y.to_f64()) / MOON_RADIUS_Y)
+}
+
+priv fn turns_dark(art: [Vec<u32>], sun: Sunlight, at: (u64, u64)) -> bool {
+    in_art(art, at.0, at.1) && !art_cell_lit(sun, at.0, at.1)
+}
+
+/// The moon in block characters, lit part by part: sixths of a cell when `fine`, else quarters.
+/// Its dark cells are blanks, which hide the stars.
+priv fn block_moon(disc: Disc, fine: bool) -> Vec<MoonCell> {
+    let sun = sunlight(disc)
+    let samples: [(f64, f64)] = if fine { SIXTHS } else { QUARTERS }
+    let out: Vec<MoonCell> = Vec.with_capacity(MOON_WIDTH.to_u64() * MOON_ROWS.to_u64())
+    for y in 0..(MOON_CENTRE_Y + MOON_RADIUS_Y).ceil().to_u16() + 1 {
+        for x in 0..(MOON_CENTRE_X + MOON_RADIUS_X).ceil().to_u16() + 1 {
+            let bits: u32 = 0
+            let covered = false
+            for i in 0..samples.len() {
+                let (right, down) = samples[i]
+                let u = (x.to_f64() + right - MOON_CENTRE_X) / MOON_RADIUS_X
+                let v = (MOON_CENTRE_Y - (y.to_f64() + down)) / MOON_RADIUS_Y
+                if u * u + v * v > 1.0 { continue }
+                covered = true
+                if is_lit(sun, u, v) { bits |= 1u32 << i.to_u32() }
+            }
+            if !covered { continue }
+            out.push(MoonCell { dx: x, dy: y, ch: if fine { sextant(bits) } else { MOON_QUADRANTS[bits.to_u64()] } })
+        }
+    }
+    out
+}
+
+/// The limb as it looks on a screen that faces the equator.
+priv fn screen_limb(sky: weathrz.astro.MoonSky) -> f64 {
+    let north_of_you = (sky.azimuth_deg * RADIANS_PER_DEGREE).cos() > 0.0
+    if north_of_you { (360.0 - sky.limb_deg).rem_euclid(360.0) } else { sky.limb_deg }
+}
+
+@derive(Copy, Eq)
+pub struct MoonSpot { pub x: u16, pub y: u16, pub disc: Disc }
+
+/// Where the moon is on the pane and how it is lit; nothing when it cannot be seen.
+pub fn moon_spot(
+    sky: Option<weathrz.astro.MoonSky>, phase: f64, southern: bool, size: Size, horizon_y: u16,
+) -> Option<MoonSpot> {
+    let .Some(moon) = sky else {
+        let elongation_deg = phase.rem_euclid(1.0) * 360.0
+        if lit_fraction(elongation_deg) < THINNEST_MOON { return .None }
+        let (x, y) = moon_anchor(size.width, size.height)
+        return .Some(MoonSpot { x, y, disc: Disc { elongation_deg, limb_deg: textbook_limb(phase, southern) } })
+    }
+    if moon.altitude_deg <= 0.0 || lit_fraction(moon.elongation_deg) < THINNEST_MOON { return .None }
+    let (x, y) = arc_spot(
+        moon.progress ?? 0.5, moon.altitude_deg, moon.peak_deg,
+        size.width, horizon_y, disc_ceiling(size.height), MOON_WIDTH, MOON_ROWS,
+    )
+    .Some(MoonSpot { x, y, disc: Disc { elongation_deg: moon.elongation_deg, limb_deg: screen_limb(moon) } })
+}
+
+pub struct Moon {
+    priv phase: f64
+    priv art: Vec<Vec<u32>>
+}
+
+pub fn Moon.new(_width: u16, _height: u16, phase: Option<f64>) -> Moon { Moon { phase: phase ?? 0.5, art: moon_art() } }
+
+pub impl System for Moon {
+    fn id(s: Self) -> str { "moon" }
+
+    fn layer(s: Self) -> RenderLayer { .Background }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool { !ctx.conditions.sun.is_day }
+
+    fn on_moon_phase(mut s: Self, phase: f64) { s.phase = phase }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {}
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        let southern = ctx.state.location.latitude < 0.0
+        let .Some(spot) = moon_spot(ctx.state.moon_sky, s.phase, southern, ctx.size, ctx.horizon_y) else { return }
+        let cells = match ctx.state.glyphs {
+            .Ascii => drawn_moon(spot.disc, s.art)
+            .Unicode => block_moon(spot.disc, false)
+            .Fine => block_moon(spot.disc, true)
+        }
+        let veiled = ctx.conditions.veils_the_sky()
+        let color = moon_color(ctx)
+        for cell in cells {
+            let y = spot.y.saturating_add(cell.dy)
+            r.render_char(spot.x.saturating_add(cell.dx), y, cell.ch, if veiled { r.veiled(y, color) } else { color })
+        }
+    }
+}
+
+priv fn moon_color(ctx: FrameContext) -> weathrz.render.Color {
+    if !ctx.events.has(.HarvestMoon) { return ctx.colors.moon }
+    match weathrz.render.rgb(ctx.colors.moon) {
+        .Some(moon) => weathrz.render.mix(moon, HARVEST, HARVEST_SHARE)
+        .None => ctx.colors.moon
+    }
+}

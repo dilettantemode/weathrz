@@ -1,0 +1,71 @@
+/// Runs the built program in a real terminal and checks that it gives the terminal back.
+///
+/// `WEATHRZ_BIN=/path/to/weathrz blood run weathrz.golden.lifecycle.main`. The terminal comes
+/// from `script` (util-linux).
+namespace weathrz.golden.lifecycle
+
+const ENTER_ALTERNATE: str = "\x1b[?1049h"
+const LEAVE_ALTERNATE: str = "\x1b[?1049l"
+const SHOW_CURSOR: str = "\x1b[?25h"
+const HIDE_CURSOR: str = "\x1b[?25l"
+const CONFIG: str = "update_check = false\\n[location]\\nauto = false\\nlatitude = -6.2088\\nlongitude = 106.8456\\n"
+
+@derive(Eq, Show)
+pub enum Outcome {
+    Restored
+    Broken { reason: str }
+}
+
+priv fn after_last(text: str, mark: str) -> str {
+    let parts = text.split(mark)
+    parts[parts.len() - 1].clone()
+}
+
+/// What the output of a run that ended with `code` says about the terminal.
+pub fn judge(output: str, code: i32) -> Outcome {
+    if code != 0 { return .Broken("exit code $code") }
+    if !output.contains(ENTER_ALTERNATE) { return .Broken("never entered the alternate screen") }
+    if !after_last(output, ENTER_ALTERNATE).contains(LEAVE_ALTERNATE) { return .Broken("still in the alternate screen") }
+    if output.contains(HIDE_CURSOR) && !after_last(output, HIDE_CURSOR).contains(SHOW_CURSOR) { return .Broken("cursor left hidden") }
+    .Restored
+}
+
+/// Runs the shell line `body` in a terminal, with a config and cache of its own.
+priv fn in_terminal(bin: str, body: str) -> Outcome needs { std.sys.Process } {
+    let whole = "d=$(mktemp -d) && mkdir \"$$d/weathrz\" && printf '$CONFIG' > \"$$d/weathrz/config.toml\" || exit 90"
+    let line = "$whole; export BIN='$bin' XDG_CONFIG_HOME=\"$$d\" XDG_CACHE_HOME=\"$$d\" SHELL=/bin/sh; script -qfec '$body' /dev/null </dev/null; code=$$?; rm -r \"$$d\"; exit $$code"
+    let cmd = std.sys.command("sh")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, line)
+    try { judge(std.sys.Process.run(cmd)?.stdout, 0) } catch {
+        std.sys.Nonzero { output } => judge(output.stdout, match output.status { .Code(code) => code.to_i32(), _ => -1 })
+        std.sys.IoError { .. } => .Broken("the shell did not start")
+    }
+}
+
+priv fn signalled(bin: str, signal: str) -> Outcome needs { std.sys.Process } {
+    in_terminal(bin, "stty cols 120 rows 30; (sleep 1.5; kill -$signal $$$$; sleep 3; kill -KILL $$$$) >/dev/null 2>&1 </dev/null & exec \"$$BIN\" --simulate clear")
+}
+
+/// The pane opens with no size, gets one after half a second, and the program starts then.
+priv fn sized_late(bin: str) -> Outcome needs { std.sys.Process } {
+    in_terminal(bin, "stty cols 0 rows 0; (sleep 0.5; stty cols 120 rows 30 </dev/tty; sleep 1.5; kill -TERM $$$$; sleep 3; kill -KILL $$$$) >/dev/null 2>&1 & exec \"$$BIN\" --simulate clear")
+}
+
+priv fn print_line(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$line\n")) ?? () }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let bin = std.sys.Env.var("WEATHRZ_BIN") ?? ""
+        if bin.is_empty() { print_line("set WEATHRZ_BIN to the built program"); return 2 }
+        let broken = false
+        for signal in ["TERM", "HUP", "INT"] {
+            let outcome = signalled(bin, signal)
+            print_line("SIG$signal: $outcome")
+            if outcome != .Restored { broken = true }
+        }
+        let outcome = sized_late(bin)
+        print_line("starts at 0x0: $outcome")
+        if broken || outcome != .Restored { 1 } else { 0 }
+    }
+}

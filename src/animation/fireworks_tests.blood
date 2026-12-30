@@ -1,0 +1,100 @@
+namespace weathrz.animation
+
+/// The show in Indonesia at `YYYY-MM-DDTHH:MM`.
+priv fn show_at(text: str) -> FireworkShow {
+    show_for(events_at(time_of(text)))
+}
+
+priv fn time_of(text: str) -> weathrz.time.Civil {
+    let numbers: Vec<u32> = []
+    for part in text.replace("T", "-").replace(":", "-").split("-") { numbers.push(std.num.parse_u32(part) ?? 0) }
+    weathrz.time.Civil.of(numbers[0].to_i32(), numbers[1], numbers[2], numbers[3], numbers[4])
+}
+
+const LATE_NEW_YEARS_EVE: weathrz.time.Civil = weathrz.time.Civil.of(2026, 12, 31, 23, 30)
+
+test "the show builds up to midnight and fades" {
+    assert show_at("2026-12-31T19:30") == .Off
+    assert show_at("2026-12-31T20:30") == .Sparkles
+    assert show_at("2026-12-31T23:30") == .Bursts
+    assert show_at("2027-01-01T00:30") == .Bursts
+    assert show_at("2027-01-01T01:30") == .Fading
+    assert show_at("2027-01-01T02:30") == .Off
+    assert show_at("2026-10-31T23:30") == .Off
+}
+
+test "Imlek eve and takbiran get their own shows" {
+    assert show_at("2027-02-05T19:30") == .Off
+    assert show_at("2027-02-05T20:30") == .Sparkles
+    assert show_at("2027-02-05T23:30") == .Fading
+    assert show_at("2027-02-06T00:30") == .Fading
+    assert show_at("2027-02-06T01:30") == .Off
+    assert show_at("2027-02-06T21:00") == .Off
+    assert show_at("2027-03-09T18:30") == .Off
+    assert show_at("2027-03-09T19:30") == .Sparkles
+    assert show_at("2027-03-09T23:30") == .Sparkles
+    assert show_at("2027-03-10T00:30") == .Off
+    assert show_at("2027-03-10T21:00") == .Off
+    assert show_at("2027-03-08T21:00") == .Off
+}
+
+test "bursts rise, open, fade and leave" {
+    let rng = weathrz.rng.Rng.from_seed(1)
+    let fireworks = Fireworks.new()
+    let band = SkyBand.below_hud(15)
+    let pane = Size { width: 110, height: 32 }
+    let opened = false
+    for _ in 0..600u64 {
+        advance_show(mut fireworks, .Bursts, 110, band, mut rng)
+        for spark in sparks(fireworks, pane) {
+            if "_\\/=o*".contains(std.text.from_scalar(spark.ch)) { opened = true }
+            assert spark.y >= 3 && spark.y < 15
+        }
+    }
+    assert opened
+    for _ in 0..RISE_FRAMES + BURST_FRAMES + FADE_FRAMES { advance_show(mut fireworks, .Off, 110, band, mut rng) }
+    assert sparks(fireworks, pane).is_empty()
+}
+
+test "rain stops new bursts but lets the ones in the air finish" {
+    let rng = weathrz.rng.Rng.from_seed(4)
+    let fireworks = Fireworks.new()
+    while fireworks.bursts.is_empty() { advance_show(mut fireworks, .Bursts, 110, SkyBand.below_hud(15), mut rng) }
+    let rain = halloween_stage(.Rain, false)
+    rain.events = events_at(LATE_NEW_YEARS_EVE)
+    assert fireworks.is_active(rain.context())
+    let commands = FrameCommands {}
+    for _ in 0..RISE_FRAMES + BURST_FRAMES + FADE_FRAMES { fireworks.update(rain.context(), mut rng, mut commands) }
+    assert fireworks.bursts.is_empty()
+    assert !fireworks.is_active(rain.context())
+    let clear = halloween_stage(.Clear, false)
+    clear.events = events_at(LATE_NEW_YEARS_EVE)
+    assert fireworks.is_active(clear.context())
+}
+
+test "the evening only twinkles" {
+    let rng = weathrz.rng.Rng.from_seed(2)
+    let fireworks = Fireworks.new()
+    for _ in 0..300u64 { advance_show(mut fireworks, .Sparkles, 110, SkyBand.below_hud(15), mut rng) }
+    assert fireworks.bursts.is_empty()
+    assert !fireworks.twinkles.is_empty()
+    for spark in sparks(fireworks, Size { width: 110, height: 32 }) {
+        assert spark.ch == '*' || spark.ch == '+' || spark.ch == '.'
+    }
+}
+
+test "tiny panes get no fireworks and nothing traps" {
+    let rng = weathrz.rng.Rng.from_seed(3)
+    let fireworks = Fireworks.new()
+    let panes: [(u16, u16); 6] = [(10, 15), (12, 15), (13, 15), (110, 4), (20, 6), (0, 0)]
+    for (width, skyline) in panes {
+        for show in [FireworkShow.Bursts, .Sparkles] {
+            for _ in 0..200u64 {
+                advance_show(mut fireworks, show, width, SkyBand.below_hud(skyline), mut rng)
+                for spark in sparks(fireworks, Size { width, height: 8 }) {
+                    assert spark.x < width.to_i32() && spark.y < 8
+                }
+            }
+        }
+    }
+}

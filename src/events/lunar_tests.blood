@@ -1,0 +1,149 @@
+namespace weathrz.events
+
+priv fn day_of(text: str) -> i64 { day_at(when(text)) }
+
+/// The first such day in a year.
+priv fn first_in(lunar: Lunar, year: i32) -> i64 {
+    let days = moon_days(lunar, day_of("$year-01-01"), day_of("$year-12-31"))
+    assert !days.is_empty()
+    days[0].day
+}
+
+priv fn chinese(month: u32, day: u32) -> Lunar { .Chinese { month, day, zone: BEIJING } }
+priv fn hijri(month: u32, day: u32) -> Lunar { .Hijri { month, day } }
+
+/// Every time round the rule gives after the table, as far as it is trusted.
+priv fn reckoned_all(def: EventDef) -> Vec<Occurrence> {
+    reckoned(def, rows_of(def), 0, day_of("2000-01-01"), day_of("2100-01-01"))
+}
+
+test "Chinese dates match the Hong Kong Observatory through the leap months" {
+    for (new_year, dragon_boat, mid_autumn) in [
+        ("2026-02-17", "2026-06-19", "2026-09-25"),
+        ("2028-01-26", "2028-05-28", "2028-10-03"),
+        ("2029-02-13", "2029-06-16", "2029-09-22"),
+        ("2030-02-03", "2030-06-05", "2030-09-12"),
+        ("2031-01-23", "2031-06-24", "2031-10-01"),
+        ("2033-01-31", "2033-06-01", "2033-09-08"),
+        ("2034-02-19", "2034-06-20", "2034-09-27"),
+        ("2036-01-28", "2036-05-30", "2036-10-04"),
+        ("2039-01-24", "2039-05-27", "2039-10-02"),
+        ("2040-02-12", "2040-06-14", "2040-09-20"),
+    ] {
+        let year = year_of(day_of(new_year))
+        assert first_in(chinese(1, 1), year) == day_of(new_year)
+        assert first_in(chinese(5, 5), year) == day_of(dragon_boat)
+        assert first_in(chinese(8, 15), year) == day_of(mid_autumn)
+    }
+    for new_year in ["2020-01-25", "2023-01-22", "2025-01-29"] {
+        assert first_in(chinese(1, 1), year_of(day_of(new_year))) == day_of(new_year)
+    }
+}
+
+test "Indonesia's Islamic dates come from the crescent at Banda Aceh" {
+    let known: [(Lunar, str); 10] = [
+        (hijri(9, 1), "2026-02-19"),
+        (hijri(10, 1), "2026-03-21"),
+        (hijri(12, 10), "2026-05-27"),
+        (hijri(1, 1), "2026-06-16"),
+        (hijri(3, 12), "2026-08-25"),
+        (hijri(9, 1), "2027-02-08"),
+        (hijri(10, 1), "2027-03-10"),
+        (hijri(12, 10), "2027-05-17"),
+        (hijri(1, 1), "2027-06-06"),
+        (hijri(3, 12), "2027-08-15"),
+    ]
+    for (lunar, expected) in known {
+        let around = day_of(expected)
+        assert moon_days(lunar, around - 20, around + 20)[0].day == around
+    }
+    let fitri = moon_days(hijri(10, 1), day_of("2027-01-01"), day_of("2027-12-31"))
+    assert fitri.len() == 1 && fitri[0] == MoonDay { day: day_of("2027-03-10"), year: 1448 }
+}
+
+test "Nyepi and Waisak follow the moon within a day" {
+    for expected in [
+        "2020-03-25", "2021-03-14", "2022-03-03", "2023-03-22", "2024-03-11",
+        "2025-03-29", "2026-03-19", "2027-03-08", "2014-03-31", "2033-03-31",
+    ] {
+        let day = day_of(expected)
+        assert (first_in(.Nyepi, year_of(day)) - day).abs() <= 1
+    }
+    for expected in [
+        "2020-05-07", "2021-05-26", "2022-05-16", "2023-06-04",
+        "2024-05-23", "2025-05-12", "2026-05-31", "2027-05-20",
+    ] {
+        let day = day_of(expected)
+        assert (first_in(.Waisak, year_of(day)) - day).abs() <= 1
+    }
+}
+
+test "every Indonesian moon day carries on past the table" {
+    for id in [IDULFITRI, IDULADHA, ISRA_MIKRAJ, MUHARAM, MAULID, RAMADAN, MUDIK, IMLEK, NYEPI, WAISAK] {
+        let later = reckoned_all(bundled(id))
+        assert later.len() >= 10
+        for i in 0..later.len() {
+            assert later[i].tentative
+            if i > 0 { assert later[i - 1].start < later[i].start }
+        }
+    }
+    let fitri = reckoned_all(bundled(IDULFITRI))
+    assert fitri[0].era == 1450
+    // Ramadan ends on the evening before Eid.
+    assert reckoned_all(bundled(RAMADAN))[0].end == fitri[0].start
+}
+
+test "East Asian moon days follow their own clock past the table" {
+    for id in [
+        "kr:seollal", "kr:chuseok", "kr:buddhas_birthday", "kr:jeongwol_daeboreum", "kr:dongji",
+        "vn:tet", "vn:kitchen_gods_day", "vn:hung_kings", "vn:mid_autumn",
+        "cn:lantern_festival", "cn:qixi", "cn:double_ninth", "cn:winter_solstice",
+        "sg:hungry_ghost_festival", "jp:setsubun",
+    ] {
+        let def = bundled(id)
+        let .Some(rule) = rule_for(def) else { assert false; return }
+        let rows = rows_of(def)
+        let gaps = rows.map({ row => row.start.since(midnight_of(nearest_day(rule.start, row.start) ?? 0)) })
+        let slack = if id == "vn:tet" { hours(FIT_HOURS) } else { 0 }
+        for gap in gaps { assert (gaps[gaps.len() - 1] - gap).abs() <= slack }
+        let later = reckoned_all(def)
+        assert later.len() >= 10
+        assert day_at(later[0].start) > day_of("2028-06-30")
+    }
+    // Korea's new year of 2027 is a day after China's.
+    for (id, expected) in [
+        ("kr:seollal", "2027-02-07"),
+        ("kr:seollal", "2029-02-13"),
+        ("kr:seollal", "2030-02-03"),
+        ("kr:chuseok", "2029-09-22"),
+        ("kr:chuseok", "2030-09-12"),
+        ("vn:tet", "2029-02-13"),
+    ] {
+        let .Some(rule) = rule_for(bundled(id)) else { assert false; return }
+        assert first_in(rule.start, year_of(day_of(expected))) == day_of(expected)
+    }
+}
+
+test "days that no rule fits stay in the table only" {
+    assert reckoned_all(bundled("in:diwali")).is_empty()
+    // India's falls a month away from Indonesia's rule in 2026.
+    assert reckoned_all(bundled("in:vesak")).is_empty()
+}
+
+test "the search window never changes which time round comes next" {
+    for id in [IDULFITRI, RAMADAN, IMLEK, NYEPI, "kr:dongji", "vn:tet"] {
+        let def = bundled(id)
+        let all = reckoned_all(def)
+        let rows = rows_of(def)
+        // The table answers until its last row is over.
+        let now = rows[rows.len() - 1].end
+        while now.year() < 2050 {
+            let next = reckoned_after(def, rows, 0, now)
+            match all.find_index({ at => now < at.end }) {
+                .Some(i) => assert next == .Some(all[i])
+                .None => assert next is .None
+            }
+            now = now.plus(97 * weathrz.time.DAY)
+        }
+    }
+}

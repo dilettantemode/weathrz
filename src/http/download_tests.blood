@@ -1,0 +1,11 @@
+namespace weathrz.http
+
+test "a download goes to its file, over https only and with its own limits" {
+    let config = download_config("https://example.com/a.tar.gz", "/tmp/a \"b\".tar.gz")?
+    assert config.contains("output = \"/tmp/a \\\"b\\\".tar.gz\"\n")
+    assert config.contains("max-time = 600\n")
+    let own = config.find("max-filesize = 67108864") ?? 0
+    assert own > (config.find("max-filesize = 8388608") ?? 0)
+    assert try { download_config("http://example.com/a.tar.gz", "/tmp/a")? } is .Err(.Rejected(_))
+    assert try { download_config("https://example.com/a", "/tmp/a\nurl = \"file:///etc/passwd\"")? } is .Err(.Rejected(_))
+}

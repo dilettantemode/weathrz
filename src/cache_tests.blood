@@ -1,0 +1,115 @@
+namespace weathrz.cache
+
+const DAY_SECS: i64 = 86_400
+/// As every version so far has written it.
+const SAVED_READING: str = "{\"data\":{\"condition\":\"partly_cloudy\",\"temperature\":29.0,\"precipitation\":0.0,\"wind_speed\":3.5,\"wind_direction\":90.0,\"sun\":{\"is_day\":true,\"begin_twilight\":null,\"rise\":\"06:05:00\",\"upper_transit\":null,\"set\":null,\"end_twilight\":null,\"utc_offset_secs\":25200},\"moon_phase\":0.4,\"humidity\":70.0,\"timestamp\":\"2026-10-20T10:00\",\"attribution\":\"\",\"feels_like\":33.5,\"uv_index\":null,\"outlook\":[{\"time\":\"2026-10-20T11:00\",\"probability\":80,\"code\":63,\"precipitation\":1.4}]},\"cached_at\":0,\"location_key\":\"-6.20,106.80\",\"provider\":\"OpenMeteo\"}"
+
+priv fn reading() -> weathrz.weather.WeatherData {
+    weathrz.weather.WeatherData {
+        condition: .PartlyCloudy, temperature: 29.0, precipitation: 0.0, wind_speed: 3.5, wind_direction: 90.0,
+        sun: weathrz.weather.CelestialEvents { rise: .Some(weathrz.time.Tod.of(6, 5)), utc_offset_secs: .Some(25_200) },
+        moon_phase: .Some(0.4), humidity: .Some(70.0), timestamp: "2026-10-20T10:00", feels_like: .Some(33.5),
+        outlook: [weathrz.weather.HourPoint { time: "2026-10-20T11:00", probability: .Some(80), code: 63, precipitation: 1.4 }],
+    }
+}
+
+priv fn wait_secs(n: i64) needs { std.sys.Clock.TestControl } { std.sys.Clock.Test.advance(std.time.seconds(n)) }
+
+test "the cache folder follows the system's rules" {
+    assert cache_base(.Linux, .None, .Some("/home/u")) == .Some("/home/u/.cache")
+    assert cache_base(.Linux, .Some("/var/c"), .Some("/home/u")) == .Some("/var/c")
+    assert cache_base(.Linux, .Some("relative"), .Some("/home/u")) == .Some("/home/u/.cache")
+    assert cache_base(.Linux, .Some(""), .None) is .None
+    assert cache_base(.MacOs, .Some("/var/c"), .Some("/Users/u")) == .Some("/Users/u/Library/Caches")
+}
+
+test "a reading is written the way earlier versions read it" {
+    provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Clock.Test } {
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "/c")
+        save_weather(reading(), -6.2, 106.8, .OpenMeteo)
+        assert std.sys.Fs.read_text("/c/weathrz/weather_-6.20,106.80_OpenMeteo.json")? == SAVED_READING
+        assert std.sys.Fs.list("/c/weathrz")?.len() == 1
+    }
+}
+
+test "a reading from an older version still loads" {
+    let bare = "{\"condition\":\"clear\",\"temperature\":30.0,\"precipitation\":0.0,\"wind_speed\":2.0,\"wind_direction\":90.0,\"sun\":{\"is_day\":true,\"begin_twilight\":null,\"rise\":null,\"upper_transit\":null,\"set\":null,\"end_twilight\":null},\"moon_phase\":0.5,\"timestamp\":\"t\",\"attribution\":\"\"}"
+    let data = std.json.decode<weathrz.weather.WeatherData>(bare)?
+    assert data.humidity is .None
+    assert data.temperature == 30.0
+    assert data.outlook.is_empty()
+}
+
+test "the last reading is kept for two days with its age" {
+    provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Clock.Test } {
+        std.sys.Env.Test.set("HOME", "/home/u")
+        assert last_weather(-6.2, 106.8, .OpenMeteo) is .None
+        save_weather(reading(), -6.2, 106.8, .OpenMeteo)
+        wait_secs(7200)
+        assert last_weather(-6.2, 106.8, .OpenMeteo) == .Some((reading(), 7200))
+        assert last_weather(-6.2, 106.8, .MetOffice) is .None
+        assert last_weather(-6.3, 106.8, .OpenMeteo) is .None
+        wait_secs(2 * DAY_SECS - 7200)
+        assert last_weather(-6.2, 106.8, .OpenMeteo) is .Some(_)
+        wait_secs(3600)
+        assert last_weather(-6.2, 106.8, .OpenMeteo) is .None
+    }
+}
+
+test "a reading is fresh for five minutes" {
+    provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Clock.Test } {
+        std.sys.Env.Test.set("HOME", "/home/u")
+        save_weather(reading(), 1.0, 2.0, .MetOffice)
+        wait_secs(299)
+        assert fresh_weather(1.0, 2.0, .MetOffice) == .Some(reading())
+        wait_secs(1)
+        assert fresh_weather(1.0, 2.0, .MetOffice) is .None
+    }
+}
+
+test "a location and a city are kept for a day" {
+    let berlin = weathrz.geolocation.GeoLocation { latitude: 52.52, longitude: 13.41, city: .None }
+    provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Clock.Test } {
+        std.sys.Env.Test.set("HOME", "/home/u")
+        save_location(berlin)
+        save_city("Berlin", 52.52, 13.41, "en")
+        assert std.sys.Fs.read_text("/home/u/.cache/weathrz/location.json")?
+            == "{\"location\":{\"latitude\":52.52,\"longitude\":13.41,\"city\":null},\"cached_at\":0}"
+        assert std.sys.Fs.read_text("/home/u/.cache/weathrz/geocode_52.52,13.41_en.json")?
+            == "{\"city_name\":\"Berlin\",\"cached_at\":0,\"location_key\":\"52.52,13.41\",\"language\":\"en\"}"
+        wait_secs(DAY_SECS - 1)
+        assert load_location() == .Some(berlin)
+        assert load_city(52.52, 13.41, "en") == .Some("Berlin")
+        assert load_city(52.52, 13.41, "de") is .None
+        wait_secs(1)
+        assert load_location() is .None
+        assert load_city(52.52, 13.41, "en") is .None
+    }
+}
+
+test "a broken cache file or no home folder counts as nothing saved" {
+    provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Clock.Test } {
+        save_city("Berlin", 52.52, 13.41, "en")
+        assert load_city(52.52, 13.41, "en") is .None
+        std.sys.Env.Test.set("HOME", "/home/u")
+        std.sys.Fs.make_dir_all("/home/u/.cache/weathrz")?
+        std.sys.Fs.write("/home/u/.cache/weathrz/location.json", std.bytes.of_str("{\"location\":"))?
+        assert load_location() is .None
+    }
+}
+
+test "many saves in a row leave one whole file each" {
+    provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Clock.Test } {
+        std.sys.Env.Test.set("HOME", "/home/u")
+        for _ in 0..100 {
+            save_location(weathrz.geolocation.GeoLocation { latitude: 52.52, longitude: 13.41, city: .None })
+            save_weather(reading(), 52.52, 13.41, .OpenMeteo)
+            save_city("Berlin", 52.52, 13.41, "en")
+        }
+        for i in 0..10 {
+            save_city("City", 35.0 + i.to_f64() * 0.1, 139.0 + i.to_f64() * 0.1, "en")
+        }
+        assert std.sys.Fs.list("/home/u/.cache/weathrz")?.len() == 13
+        assert load_city(35.9, 139.9, "en") == .Some("City")
+    }
+}

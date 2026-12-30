@@ -1,0 +1,446 @@
+/// The frame being drawn: a grid of cells, the sky painted behind it, and the bytes that turn
+/// the last frame on the terminal into this one. Nothing here touches the terminal itself.
+namespace weathrz.render
+
+const MAX_WIDTH: u16 = 1000
+const MAX_HEIGHT: u16 = 500
+const INK: Rgb = Rgb { r: 16, g: 18, b: 34 }
+const VEIL: Rgb = Rgb { r: 96, g: 100, b: 116 }
+const VEIL_SHARE: f32 = 0.62
+const FLASH_SHARE: f32 = 0.18
+const FLASH_SKY: Rgb = Rgb { r: 120, g: 125, b: 150 }
+const INK_SHARE: f32 = 0.7
+const HALF_LIT: f32 = 0.5
+/// Every quadrant block; bit 0..3 of the index says which quarters are lit.
+const QUADRANTS: [u32; 16] = [
+    ' ', '▘', '▝', '▀', '▖', '▌', '▞', '▛', '▗', '▚', '▐', '▜', '▄', '▙', '▟', '█',
+]
+
+@derive(Copy, Eq, Show)
+pub struct Cell {
+    pub character: u32
+    pub color: Color
+    pub background: Color
+    /// The sky's upper half in a blank cell, drawn as `▀`.
+    pub fill: Color
+}
+
+const BLANK: Cell = Cell { character: ' ', color: Color.Reset, background: Color.Reset, fill: Color.Reset }
+
+pub struct Renderer {
+    priv width: u16
+    priv height: u16
+    priv buffer: Vec<Cell>
+    priv last: Vec<Cell>
+    priv support: ColorSupport
+    priv solid: Vec<bool>
+    priv reserved: Vec<bool>
+    priv protected: Vec<bool>
+    priv sky: Vec<Color>
+    priv sky_upper: Vec<Color>
+    /// The next frame's bytes start by wiping the screen.
+    priv wipe: bool
+}
+
+/// How much of the cell a block character lights, 0 to 1.
+priv fn lit_share(ch: u32) -> f32 {
+    for i in 0..QUADRANTS.len() {
+        if QUADRANTS[i] == ch { return i.popcount().to_f32() / 4.0 }
+    }
+    if ch >= 0x1FB00 && ch <= 0x1FB3B {
+        let pattern = ch - 0x1FB00 + 1
+        if pattern >= 21 { pattern += 1 }
+        if pattern >= 42 { pattern += 1 }
+        return pattern.popcount().to_f32() / 6.0
+    }
+    if ch >= 0x2580 && ch <= 0x259F { HALF_LIT } else { 0.0 }
+}
+
+priv fn kept_fill(under: Cell, ch: u32) -> Color { if ch == ' ' { under.fill } else { .Reset } }
+
+/// A control character would reach the terminal as a command, so it is drawn as `?`.
+priv fn printable(ch: u32) -> u32 { if ch < 32 || (ch >= 127 && ch < 160) { '?' } else { ch } }
+
+pub fn clamp_size(width: u16, height: u16) -> (u16, u16) {
+    (std.num.min(width, MAX_WIDTH), std.num.min(height, MAX_HEIGHT))
+}
+
+pub fn Renderer.new(width: u16, height: u16, support: ColorSupport) -> Renderer {
+    let (w, h) = clamp_size(width, height)
+    let cells = w.to_u64() * h.to_u64()
+    Renderer {
+        width: w, height: h, support,
+        buffer: Vec.filled(cells, BLANK), last: Vec.filled(cells, BLANK),
+        solid: Vec.filled(cells, false), reserved: Vec.filled(cells, false),
+        protected: Vec.filled(cells, false), sky: [], sky_upper: [], wipe: false,
+    }
+}
+
+/// A renderer with no colours, for tests that look at the text.
+pub fn Renderer.headless(width: u16, height: u16) -> Renderer { Renderer.new(width, height, .None) }
+pub fn Renderer.headless_truecolor(width: u16, height: u16) -> Renderer { Renderer.new(width, height, .TrueColor) }
+
+pub fn Renderer.resize(mut r: Renderer, width: u16, height: u16) {
+    let (w, h) = clamp_size(width, height)
+    if w != r.width || h != r.height {
+        r = Renderer.new(w, h, r.support)
+        r.wipe = true
+    }
+}
+
+pub fn Renderer.size(r: Renderer) -> (u16, u16) { (r.width, r.height) }
+
+pub fn Renderer.clear(mut r: Renderer) {
+    for cell in mut r.buffer { cell = BLANK }
+    for flag in mut r.solid { flag = false }
+    for flag in mut r.reserved { flag = false }
+    for flag in mut r.protected { flag = false }
+    r.sky.clear()
+    r.sky_upper.clear()
+}
+
+/// Whether the terminal has enough colours for a painted sky.
+pub fn Renderer.can_paint(r: Renderer) -> bool { r.support is .TrueColor }
+
+priv fn Renderer.index(r: Renderer, x: u16, y: u16) -> Option<u64> {
+    if x < r.width && y < r.height { .Some(y.to_u64() * r.width.to_u64() + x.to_u64()) } else { .None }
+}
+
+priv fn row_color(rows: Vec<Color>, y: u16) -> Color {
+    if y.to_u64() < rows.len() { rows[y.to_u64()] } else { .Reset }
+}
+
+priv fn row_rgb(rows: Vec<Color>, y: u16) -> Option<Rgb> { rgb(row_color(rows, y)) }
+
+/// Paints one sky colour behind each row, from the top.
+pub fn Renderer.paint_backdrop(mut r: Renderer, rows: [Color]) {
+    r.sky.clear()
+    let width = r.width.to_u64()
+    for y in 0..std.num.min(rows.len(), r.height.to_u64()) {
+        r.sky.push(rows[y])
+        let color = r.support.adjust(rows[y])
+        for idx in y * width..(y + 1) * width {
+            if !r.solid[idx] { r.buffer[idx].background = color }
+        }
+    }
+}
+
+/// Paints two sky colours behind each row, the upper and the lower half of the cells.
+pub fn Renderer.paint_backdrop_halves(mut r: Renderer, upper: [Color], lower: [Color]) {
+    r.paint_backdrop(lower)
+    r.sky_upper.clear()
+    let width = r.width.to_u64()
+    for y in 0..std.num.min(upper.len(), r.sky.len()) {
+        r.sky_upper.push(upper[y])
+        if upper[y] == .Reset || r.sky[y] == upper[y] { continue }
+        let color = r.support.adjust(upper[y])
+        for idx in y * width..(y + 1) * width {
+            if !r.solid[idx] { r.buffer[idx].fill = color }
+        }
+    }
+}
+
+/// Makes the cell opaque: no sky shows through it.
+pub fn Renderer.mark_solid(mut r: Renderer, x: u16, y: u16) {
+    if r.index(x, y) is .Some(idx) {
+        r.solid[idx] = true
+        r.buffer[idx] = BLANK
+    }
+}
+
+/// Moves the sky behind the cell toward a colour.
+pub fn Renderer.tint(mut r: Renderer, x: u16, y: u16, toward: Color, amount: f32) {
+    let .Some(idx) = r.index(x, y) else { return }
+    let .Some(goal) = rgb(toward) else { return }
+    if r.solid[idx] { return }
+    if row_rgb(r.sky, y) is .Some(sky) {
+        r.buffer[idx].background = r.support.adjust(mix(sky, goal, amount))
+    }
+    if r.buffer[idx].fill != .Reset {
+        if row_rgb(r.sky_upper, y) is .Some(upper) {
+            r.buffer[idx].fill = r.support.adjust(mix(upper, goal, amount))
+        }
+    }
+}
+
+/// Sets the ground behind the cell, when there is a painted sky at all.
+pub fn Renderer.set_background(mut r: Renderer, x: u16, y: u16, color: Color) {
+    if r.sky.is_empty() { return }
+    if r.index(x, y) is .Some(idx) {
+        r.buffer[idx].background = r.support.adjust(color)
+        r.buffer[idx].fill = .Reset
+    }
+}
+
+pub fn Renderer.cell_at(r: Renderer, x: u16, y: u16) -> (u32, Color) {
+    match r.index(x, y) {
+        .Some(idx) => (r.buffer[idx].character, r.buffer[idx].color)
+        .None => (' ', .Reset)
+    }
+}
+
+pub fn Renderer.background_at(r: Renderer, x: u16, y: u16) -> Color {
+    match r.index(x, y) { .Some(idx) => r.buffer[idx].background, .None => .Reset }
+}
+
+pub fn Renderer.fill_at(r: Renderer, x: u16, y: u16) -> Color {
+    match r.index(x, y) { .Some(idx) => r.buffer[idx].fill, .None => .Reset }
+}
+
+pub fn Renderer.sky_at(r: Renderer, y: u16) -> Color { row_color(r.sky, y) }
+
+pub fn Renderer.render_centered(mut r: Renderer, lines: [str], start_row: u16, color: Color) {
+    let widest: u64 = 0
+    for line in lines { widest = std.num.max(widest, line.len()) }
+    let start = weathrz.util.less64(r.width.to_u64(), widest) / 2
+    r.render_lines(lines, start.to_u16(), start_row, color)
+}
+
+pub fn Renderer.render_lines(mut r: Renderer, lines: [str], x: u16, y: u16, color: Color) {
+    for i in 0..lines.len() {
+        r.render_line(x, y.saturating_add(weathrz.util.fit16(i)), lines[i], color)
+    }
+}
+
+pub fn Renderer.render_line(mut r: Renderer, x: u16, y: u16, text: str, color: Color) {
+    if y >= r.height { return }
+    let at = x
+    for ch: u32 in text.chars() {
+        if at >= r.width { return }
+        r.render_char(at, y, ch, color)
+        at += 1
+    }
+}
+
+pub fn Renderer.render_char(mut r: Renderer, x: u16, y: u16, ch: u32, color: Color) {
+    r.render_char_on(x, y, ch, color, .Reset)
+}
+
+/// Draws a character on its own ground; `Reset` keeps the ground that is there.
+pub fn Renderer.render_char_on(mut r: Renderer, x: u16, y: u16, ch: u32, color: Color, background: Color) {
+    let .Some(idx) = r.index(x, y) else { return }
+    let under = r.buffer[idx]
+    let keep = background == .Reset
+    r.buffer[idx] = Cell {
+        character: printable(ch),
+        color: r.support.adjust(color),
+        background: if keep { under.background } else { r.support.adjust(background) },
+        fill: if keep { kept_fill(under, ch) } else { .Reset },
+    }
+}
+
+/// Draws weather in front of the scene: over blank cells, and inked onto a lit block.
+pub fn Renderer.render_char_in_front(mut r: Renderer, x: u16, y: u16, ch: u32, color: Color) {
+    let .Some(idx) = r.index(x, y) else { return }
+    if r.reserved[idx] { return }
+    let there = r.buffer[idx].character
+    if there == ' ' {
+        r.render_char(x, y, ch, color)
+    } else if there == '█' {
+        r.ink_on_disc(idx, y, ch, .None)
+    }
+}
+
+/// The colour of the sun or moon at the cell, when it covers at least half of it.
+pub fn Renderer.disc_under(r: Renderer, x: u16, y: u16) -> Option<Color> {
+    let .Some(idx) = r.index(x, y) else { return .None }
+    if lit_share(r.buffer[idx].character) >= HALF_LIT { .Some(r.buffer[idx].color) } else { .None }
+}
+
+pub fn Renderer.lit_from_behind(mut r: Renderer, x: u16, y: u16, disc: Color, amount: f32) {
+    let .Some(idx) = r.index(x, y) else { return }
+    let .Some(light) = rgb(disc) else { return }
+    let cell = r.buffer[idx]
+    if rgb(cell.background) is .Some(back) { cell.background = r.support.adjust(mix(back, light, amount)) }
+    if cell.character != ' ' {
+        if rgb(cell.color) is .Some(ink) { cell.color = r.support.adjust(mix(ink, light, amount)) }
+    }
+    cell.fill = .Reset
+    r.buffer[idx] = cell
+}
+
+pub fn Renderer.protect(mut r: Renderer, x: u16, y: u16) {
+    if r.index(x, y) is .Some(idx) { r.protected[idx] = true }
+}
+
+pub fn Renderer.is_protected(r: Renderer, x: u16, y: u16) -> bool {
+    match r.index(x, y) { .Some(idx) => r.protected[idx], .None => false }
+}
+
+/// Keeps weather out of the cell and wipes thin strokes from it.
+pub fn Renderer.clear_beside(mut r: Renderer, x: u16, y: u16) {
+    let .Some(idx) = r.index(x, y) else { return }
+    if r.protected[idx] { return }
+    r.reserved[idx] = true
+    if lit_share(r.buffer[idx].character) == 0.0 && !r.solid[idx] {
+        r.buffer[idx].character = ' '
+        r.buffer[idx].color = .Reset
+    }
+}
+
+pub fn Renderer.render_char_on_open_sky(mut r: Renderer, x: u16, y: u16, ch: u32, color: Color) {
+    let .Some(idx) = r.index(x, y) else { return }
+    let cell = r.buffer[idx]
+    if cell.character == ' ' && cell.background == row_color(r.sky, y) && !r.reserved[idx] {
+        r.render_char(x, y, ch, color)
+    }
+}
+
+pub fn Renderer.render_char_over_disc(mut r: Renderer, x: u16, y: u16, ch: u32, color: Color) {
+    r.render_char_over_disc_in(x, y, ch, color, .None)
+}
+
+/// Draws a character, as dark ink (or `ink`) where the sun or moon is behind it.
+pub fn Renderer.render_char_over_disc_in(mut r: Renderer, x: u16, y: u16, ch: u32, color: Color, ink: Option<Color>) {
+    let .Some(idx) = r.index(x, y) else { return }
+    if lit_share(r.buffer[idx].character) >= HALF_LIT {
+        r.ink_on_disc(idx, y, ch, ink)
+    } else {
+        r.render_char(x, y, ch, color)
+    }
+}
+
+priv fn Renderer.ink_on_disc(mut r: Renderer, idx: u64, y: u16, ch: u32, ink: Option<Color>) {
+    let disc = r.buffer[idx].color
+    let night = row_rgb(r.sky, y) ?? INK
+    let own = ink ?? .Reset
+    let dark = if own != .Reset {
+        own
+    } else if rgb(disc) is .Some(lit) {
+        mix(lit, night, INK_SHARE)
+    } else {
+        disc
+    }
+    r.buffer[idx] = Cell { character: printable(ch), color: r.support.adjust(dark), background: disc, fill: .Reset }
+}
+
+/// Wipes the cell back to the painted sky, unless it is part of the house.
+pub fn Renderer.clear_to_sky(mut r: Renderer, x: u16, y: u16) {
+    let .Some(idx) = r.index(x, y) else { return }
+    if r.solid[idx] { return }
+    let lower = row_color(r.sky, y)
+    let upper = row_color(r.sky_upper, y)
+    r.buffer[idx] = Cell {
+        background: r.support.adjust(lower),
+        fill: if upper == lower { .Reset } else { r.support.adjust(upper) },
+        ..BLANK
+    }
+}
+
+pub fn Renderer.sky_row(r: Renderer, y: u16) -> Option<Color> {
+    let color = row_color(r.sky, y)
+    if color == .Reset { .None } else { .Some(color) }
+}
+
+/// `color` as it looks through cloud.
+pub fn Renderer.veiled(r: Renderer, y: u16, color: Color) -> Color {
+    let .Some(disc) = rgb(color) else { return color }
+    mix(disc, row_rgb(r.sky, y) ?? VEIL, VEIL_SHARE)
+}
+
+/// Lightning: brightens a painted sky, or turns every character `color` when there is none.
+pub fn Renderer.flash_screen(mut r: Renderer, color: Color) {
+    let painted = false
+    let width = r.width.to_u64()
+    for y in 0..r.sky.len() {
+        if r.sky[y] == .Reset { continue }
+        painted = true
+        for idx in y * width..(y + 1) * width {
+            if r.solid[idx] { continue }
+            if rgb(r.buffer[idx].background) is .Some(lit) {
+                r.buffer[idx].background = r.support.adjust(mix(lit, FLASH_SKY, FLASH_SHARE))
+            }
+            if rgb(r.buffer[idx].fill) is .Some(upper) {
+                r.buffer[idx].fill = r.support.adjust(mix(upper, FLASH_SKY, FLASH_SHARE))
+            }
+        }
+    }
+    if painted { return }
+    let flash = r.support.adjust(color)
+    for cell in mut r.buffer { cell.color = flash }
+}
+
+priv fn shown(cell: Cell) -> (u32, Color) {
+    if cell.character == ' ' && cell.fill != .Reset { ('▀', cell.fill) } else { (cell.character, cell.color) }
+}
+
+priv fn push_move(mut out: std.bytes.Bytes, x: u16, y: u16) {
+    out.push_str("\u{1b}[")
+    out.push_u64(y.to_u64() + 1)
+    out.push_str(";")
+    out.push_u64(x.to_u64() + 1)
+    out.push_str("H")
+}
+
+/// Appends the bytes that turn the last frame into this one, and remembers this one.
+/// Nothing is appended when nothing changed.
+pub fn Renderer.flush(mut r: Renderer, mut out: std.bytes.Bytes) {
+    if r.wipe {
+        out.push_str("\u{1b}[2J")
+        r.wipe = false
+    }
+    let color = Color.Reset
+    let background = Color.Reset
+    let started = false
+    let width = r.width.to_u64()
+    let next = std.u64.MAX
+    for idx in 0..r.buffer.len() {
+        let cell = r.buffer[idx]
+        if cell == r.last[idx] { continue }
+        r.last[idx] = cell
+        if !started {
+            out.push_str("\u{1b}[?2026h")
+            started = true
+        }
+        // The cursor does not wrap at the edge, so a new row always needs a move.
+        if idx != next || idx % width == 0 { push_move(mut out, (idx % width).to_u16(), (idx / width).to_u16()) }
+        next = idx + 1
+        let (character, ink) = shown(cell)
+        if ink != color {
+            push_sgr(mut out, ink, true)
+            color = ink
+        }
+        if cell.background != background {
+            push_sgr(mut out, cell.background, false)
+            background = cell.background
+        }
+        let _ = out.push_scalar(character)
+    }
+    if color != .Reset || background != .Reset { out.push_str("\u{1b}[0m") }
+    if started { out.push_str("\u{1b}[?2026l") }
+}
+
+/// The frame as text, without the blanks at the end of each row.
+pub fn Renderer.text(r: Renderer) -> str {
+    let rows: Vec<str> = []
+    let width = r.width.to_u64()
+    for y in 0..r.height.to_u64() {
+        let row = ""
+        for x in 0..width { row.push_scalar(r.buffer[y * width + x].character) }
+        rows.push(row.trim_end())
+    }
+    weathrz.util.join(rows, "\n")
+}
+
+/// The whole frame with its colours, one cursor move per row, for demos and comparisons.
+pub fn Renderer.ansi(r: Renderer) -> str {
+    let out = std.bytes.Bytes.new()
+    let width = r.width.to_u64()
+    for y in 0..r.height.to_u64() {
+        push_move(mut out, 0, y.to_u16())
+        for x in 0..width {
+            let cell = r.buffer[y * width + x]
+            let (character, color) = shown(cell)
+            push_plain(mut out, color, true)
+            push_plain(mut out, cell.background, false)
+            let _ = out.push_scalar(character)
+        }
+    }
+    out.push_str("\u{1b}[0m")
+    out.to_str() ?? ""
+}
+
+priv fn push_plain(mut out: std.bytes.Bytes, color: Color, foreground: bool) {
+    let shade: Color = match rgb(color) { .Some(c) => .Rgb { r: c.r, g: c.g, b: c.b }, .None => .Reset }
+    push_sgr(mut out, shade, foreground)
+}

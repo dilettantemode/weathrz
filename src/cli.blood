@@ -1,0 +1,232 @@
+/// The command line: every flag, its rules, and what is printed when the program stops there.
+namespace weathrz.cli
+
+pub const CREDITS: str = """
+    Weather data provided by Open-Meteo.com (https://open-meteo.com/)
+    Data licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
+
+    Air quality from the Open-Meteo Air Quality API (CAMS model; air-quality-api.open-meteo.com)
+
+    Geocoding powered by Nominatim/OpenStreetMap (https://nominatim.openstreetmap.org/)
+    Data © OpenStreetMap contributors, ODbL (https://www.openstreetmap.org/copyright)
+    """
+
+pub const TAGLINE: str = "Terminal-based ASCII weather application, a custom-flavoured fork of weathr"
+
+@derive(Copy, Eq, Show, cli.Value)
+pub enum Shell { Bash, Fish, Zsh }
+
+/// A US air quality index, 0 to 500.
+@derive(Copy, Eq, Show)
+pub struct Aqi { pub value: u16 }
+
+/// The id of a flyer, or of the kite.
+@derive(Eq, Show)
+pub struct FlyerId { pub id: str }
+
+@derive(cli.Command)
+pub struct Cli {
+    @cli.Command(short: "s", value_name: "CONDITION", help: "Simulate weather condition (clear, rain, drizzle, snow, etc.)")
+    pub simulate: Option<weathrz.weather.WeatherCondition>
+    @cli.Command(short: "n", help: "Simulate night time (for testing moon, stars, fireflies)")
+    pub night: bool
+    @cli.Command(short: "l", help: "Enable falling autumn leaves")
+    pub leaves: bool
+    @cli.Command(help: "Auto-detect location via IP (uses ipinfo.io)")
+    pub auto_location: bool
+    @cli.Command(value_name: "PLACE", conflicts: "auto_location", help: "Use this place for one run: a name (\"Springfield\", \"Springfield, Illinois\", \"Springfield, US\") or \"LAT,LON\"")
+    pub location: Option<str>
+    @cli.Command(value_name: "PLACE", help: "List the places matching a name, then exit")
+    pub locate: Option<str>
+    @cli.Command(long: "where", help: "Show the location in use and where it came from, then exit")
+    pub where_am_i: bool
+    @cli.Command(help: "Print the bar as one line (for tmux, zellij or a status bar), then exit; reuses a reading under 10 minutes old")
+    pub line: bool
+    @cli.Command(help: "Print the reading as JSON (metric keys, for scripts), then exit; reuses a reading under 10 minutes old")
+    pub json: bool
+    @cli.Command(help: "Hide location coordinates in UI")
+    pub hide_location: bool
+    @cli.Command(help: "Hide HUD (status line)")
+    pub hide_hud: bool
+    @cli.Command(conflicts: "metric", help: "Use imperial units (°F, mph, inch)")
+    pub imperial: bool
+    @cli.Command(help: "Use metric units (°C, km/h, mm)")
+    pub metric: bool
+    @cli.Command(help: "Run silently (suppress non-error output)")
+    pub silent: bool
+    @cli.Command(value_name: "THEME", help: "Colour theme to use (overrides config); see --list-themes")
+    pub theme: Option<str>
+    @cli.Command(help: "List available colour themes and exit")
+    pub list_themes: bool
+    @cli.Command(value_name: "WHEN", help: "Pretend it is this local date/time: YYYY-MM-DD or YYYY-MM-DDTHH:MM")
+    pub date: Option<str>
+    @cli.Command(value_name: "EVENT", conflicts: "date", help: "Preview an event at its showcase time (e.g. halloween, jp:childrens_day, in:diwali; --list-events shows the ids)")
+    pub event: Option<str>
+    @cli.Command(help: "List seasonal events and their next dates, then exit")
+    pub list_events: bool
+    @cli.Command(value_name: "CODE", help: "Use this country's holidays: AU BD BR CN DE EG ET FR GB ID IN JP KR MX MY NG PH PK RU SG TH TR US VN, auto or none")
+    pub country: Option<str>
+    @cli.Command(value_name: "FLYER", help: "Preview one flyer, character or the kite: it comes within a second and keeps going")
+    pub flyer: Option<FlyerId>
+    @cli.Command(help: "List the aircraft, characters and the kite, then exit")
+    pub list_flyers: bool
+    @cli.Command(help: "Check GitHub for a newer release; if there is one, download it, check it and replace this binary")
+    pub self_update: bool
+    @cli.Command(value_name: "AQI", help: "Preview a fixed US AQI reading (0-500) instead of fetching air quality")
+    pub aqi: Option<Aqi>
+    @cli.Command(value_name: "SHELL", help: "Print the completion script for a shell, then exit")
+    pub completions: Option<Shell>
+}
+
+/// The program ends here: `text` goes to stdout when `code` is 0, to stderr otherwise.
+@derive(Eq, Show)
+pub struct Stop {
+    pub text: str
+    pub code: u8
+}
+
+impl cli.Value for weathrz.weather.WeatherCondition {
+    fn kind() -> cli.Kind { .One }
+    fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } {
+        let text = last(texts)
+        for entry in weathrz.weather.CONDITIONS { if entry.1 == text { return entry.0 } }
+        fail one_of(text, condition_names())
+    }
+    fn choices() -> Vec<str> { condition_names() }
+}
+
+impl cli.Value for Aqi {
+    fn kind() -> cli.Kind { .One }
+    fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } {
+        let text = last(texts)
+        let value = std.num.parse_u64(text) catch { _ => fail cli.ValueError { text, expected: "a number from 0 to 500" } }
+        if value > 500 { fail cli.ValueError { text, detail: "$text is not in 0..=500" } }
+        Aqi { value: value.to_u16() }
+    }
+    fn choices() -> Vec<str> { [] }
+}
+
+impl cli.Value for FlyerId {
+    fn kind() -> cli.Kind { .One }
+    fn read(move texts: Vec<str>) -> Self fails { cli.ValueError } {
+        let text = last(texts)
+        let known = flyer_names()
+        if !known.contains(text) { fail one_of(text, known) }
+        FlyerId { id: text }
+    }
+    fn choices() -> Vec<str> { flyer_names() }
+}
+
+priv fn flyer_names() -> Vec<str> {
+    let names = weathrz.animation.flyer_ids()
+    names.push(weathrz.animation.KITE_ID.clone())
+    names
+}
+
+priv fn condition_names() -> Vec<str> { [entry.1.clone() for entry in weathrz.weather.CONDITIONS] }
+
+priv fn last(texts: Vec<str>) -> str { if texts.is_empty() { "" } else { texts[texts.len() - 1].clone() } }
+
+priv fn one_of(text: str, choices: [str]) -> cli.ValueError {
+    cli.ValueError { text: text.clone(), expected: "one of: ${weathrz.util.join(choices, ", ")}" }
+}
+
+pub fn spec() -> cli.Spec {
+    let s = cli.root("weathrz", "$TAGLINE\n\n$CREDITS")
+    cli.Command.spec<Cli>(mut s, cli.ROOT_CMD)
+    cli.with_version(move s, weathrz.VERSION)
+}
+
+const CONDITION_COLUMN: u64 = 18
+
+/// The conditions `--simulate` takes, by group.
+pub fn conditions() -> str {
+    let out = "Available weather conditions:\n"
+    let group = ""
+    for entry in weathrz.weather.CONDITIONS {
+        let condition = entry.0
+        if condition.group() != group {
+            group = condition.group()
+            out.push("\n  $group:\n")
+        }
+        out.push("    ")
+        std.text.push_pad_end(mut out, entry.1, CONDITION_COLUMN, std.text.Char(' '))
+        out.push(" - ${condition.description()}\n")
+    }
+    out
+}
+
+const SIMULATE_EXAMPLES: str = """
+
+    Examples:
+      weathrz --simulate rain
+      weathrz --simulate snow --night
+      weathrz -s thunderstorm -n
+    """
+
+/// A flag where a value belongs means that the value was forgotten.
+priv fn missing(text: str) -> bool { text.is_empty() || text.starts_with("-") }
+
+priv fn missing_value(flag: str) -> Stop {
+    Stop { text: "error: a value is required for '$flag' but none was supplied\n\nFor more information, try '--help'.", code: 2 }
+}
+
+/// A bare `--simulate` shows what it could have been, with exit status 1.
+priv fn missing_condition() -> Stop {
+    let error = missing_value("--simulate <CONDITION>")
+    Stop { text: "${error.text}\n\n${conditions()}$SIMULATE_EXAMPLES", code: 1 }
+}
+
+priv fn stop(args: [str], usage: cli.Usage) -> Stop {
+    let text = usage.message.trim_end()
+    match usage.kind {
+        .Version => text = if weathrz.util.has(args, "--version") {
+            "weathrz ${weathrz.VERSION}\n\n$CREDITS"
+        } else {
+            "weathrz ${weathrz.VERSION}"
+        }
+        .Help(level) => if level is .Short {
+            text = "$TAGLINE\n\n$CREDITS${text.strip_prefix(TAGLINE) ?? "\n\n$text"}"
+        } else {
+            text = "$text\n\n${conditions().trim_end()}"
+        }
+        .Error(.MissingValue { flag, .. }) => if flag == "-s" || flag == "--simulate" { return missing_condition() }
+        .Error(.InvalidValue { flag, raw, .. }) =>
+            if missing(raw) && (flag == "-s" || flag == "--simulate") { return missing_condition() }
+        _ => ()
+    }
+    Stop { text, code: usage.code }
+}
+
+/// `-s=rain` means `-s rain`, as `--simulate=rain` does.
+priv fn without_equals(arg: str) -> str {
+    if arg.starts_with("-s=") { "-s${arg[3..]}" } else { arg.clone() }
+}
+
+pub fn parse(args: [str]) -> Result<Cli, Stop> {
+    match try { cli.parse_spec<Cli>(spec(), [without_equals(arg) for arg in args])? } {
+        .Err(usage) => .Err(stop(args, usage))
+        .Ok(given) => {
+            for (value, flag) in [
+                (given.locate.clone(), "--locate <PLACE>"), (given.theme.clone(), "--theme <THEME>"),
+                (given.date.clone(), "--date <WHEN>"), (given.event.clone(), "--event <EVENT>"),
+                (given.country.clone(), "--country <CODE>"),
+            ] {
+                if value is .Some(text) && text.starts_with("-") && text != "-" { return .Err(missing_value(flag)) }
+            }
+            .Ok(given.clone())
+        }
+    }
+}
+
+/// The command line this program was started with.
+pub fn from_env() -> Result<Cli, Stop> needs { std.sys.Env } {
+    let words = cli.decode_words(std.os.args_bytes()) catch {
+        e => return .Err(Stop { text: "error: ${e.message()}", code: 2 })
+    }
+    parse(words)
+}
+
+pub fn completions(shell: Shell) -> str {
+    cli.complete(spec(), match shell { .Bash => .Bash, .Fish => .Fish, .Zsh => .Zsh })
+}

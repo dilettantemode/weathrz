@@ -1,0 +1,37 @@
+namespace weathrz.theme
+
+priv fn tiers_of(name: str) -> u64 {
+    for element in ELEMENTS { if element.0 == name { return element.1 } }
+    0
+}
+
+test "slot and element names are unique" {
+    let slots: Set<str> = []
+    for slot in SLOT_NAMES { assert slots.insert(slot.clone()) }
+    let elements: Set<str> = []
+    for element in ELEMENTS { assert elements.insert(element.0.clone()) }
+}
+
+test "every element is asked for once with its number of shades" {
+    let asked: Vec<str> = []
+    let colors = ElementColors.from_lookup { name =>
+        asked.push(name.clone())
+        let shades: Vec<weathrz.render.Color> = []
+        for i in 0..tiers_of(name) { shades.push(.Ansi(i.to_u8())) }
+        shades
+    }
+    let expected = ELEMENTS.to_vec().map { element => element.0.clone() }
+    asked.sort()
+    expected.sort()
+    assert asked == expected
+    assert colors.roof == .Ansi(0)
+    assert colors.leaves[5] == .Ansi(5)
+}
+
+test "the time of day picks the half" {
+    let day = ElementColors.from_lookup { name => Vec.filled(tiers_of(name), weathrz.render.Color.White) }
+    let night = ElementColors { roof: weathrz.render.Color.Black, ..day }
+    let theme = ThemeColors { day, night }
+    assert theme.for_time(true).roof == .White
+    assert theme.for_time(false).roof == .Black
+}

@@ -1,0 +1,31 @@
+namespace weathrz.weather
+
+const MAX_AQI: f64 = 500.0
+
+@derive(std.Json)
+priv struct AirReply { current: AirNow }
+
+@derive(std.Json)
+priv struct AirNow { us_aqi: f64 }
+
+priv fn air_quality_url(location: WeatherLocation) -> str {
+    "https://air-quality-api.open-meteo.com/v1/air-quality?${coordinate_query(location)}&current=us_aqi&timezone=auto"
+}
+
+priv fn read_air_quality(body: str, fetched_at: weathrz.time.Utc) -> AirQuality
+    fails { weathrz.error.DataError }
+{
+    let reply = std.json.decode<AirReply>(body) catch { _ => fail .NoData }
+    let aqi = reply.current.us_aqi
+    if !aqi.is_finite() || aqi < 0.0 { fail .NoData }
+    AirQuality { us_aqi: aqi.round().min(MAX_AQI).to_u16(), fetched_at: .Some(fetched_at) }
+}
+
+/// The air quality at a place now.
+pub fn fetch_air_quality(location: WeatherLocation) -> AirQuality
+    needs { weathrz.http.Http, std.sys.Clock } fails { weathrz.error.WeatherError }
+{
+    let req = weathrz.http.Request.get(air_quality_url(location))
+    let body = weathrz.http.fetch_ok(req) catch { e => fail .Network(e) }
+    read_air_quality(body, weathrz.time.Utc.now()) catch { e => fail .Data(e) }
+}

@@ -1,0 +1,105 @@
+namespace weathrz.scene
+
+const JAKARTA_LAT: f64 = -6.2088
+const BERLIN_LAT: f64 = 52.52
+
+priv fn swing(wind_kmh: f32) -> Vec<i16> {
+    let out: Vec<i16> = []
+    for frame in 0..300 { out.push(sway(wind_kmh, frame)) }
+    out
+}
+
+priv fn turns(offsets: [i16]) -> u64 {
+    let n: u64 = 0
+    for i in 1..offsets.len() { if offsets[i] != offsets[i - 1] { n += 1 } }
+    n
+}
+
+test "the climate follows the latitude" {
+    assert climate_for(JAKARTA_LAT) == .Tropical
+    assert climate_for(BERLIN_LAT) == .Temperate
+    assert climate_for(-40.0) == .Temperate
+    assert climate_for(64.1) == .Cold
+    assert climate_for(-23.4) == .Tropical
+}
+
+test "the setting picks a climate or auto" {
+    assert parse_trees("") == .Ok(.Auto)
+    assert parse_trees("auto") == .Ok(.Auto)
+    assert parse_trees(" dry ") == .Ok(.Fixed(.Dry))
+    assert parse_trees("tropical") == .Ok(.Fixed(.Tropical))
+    assert parse_trees("temperate") == .Ok(.Fixed(.Temperate))
+    assert parse_trees("cold") == .Ok(.Fixed(.Cold))
+    assert parse_trees("jungle") == .Err("trees = \"jungle\" is not valid (use \"auto\", \"tropical\", \"temperate\", \"cold\" or \"dry\"); using \"auto\"")
+}
+
+test "the tropics get the round shade tree and the fruit tree" {
+    assert trees_for(.Auto, JAKARTA_LAT, false) == (.Round, .Fruit)
+}
+
+test "temperate trees lose their leaves below freezing" {
+    assert trees_for(.Auto, BERLIN_LAT, false) == (.Round, .Fruit)
+    assert trees_for(.Auto, BERLIN_LAT, true).0 == .Bare
+}
+
+test "a fixed climate wins over the latitude" {
+    assert trees_for(.Fixed(.Dry), JAKARTA_LAT, false) == (.Saguaro, .TallSaguaro)
+    assert trees_for(.Fixed(.Cold), JAKARTA_LAT, false) == (.Fir, .SnowyFir)
+}
+
+test "every tree fits beside the house and its mask matches" {
+    for tree in TREES {
+        let rows = art_rows(tree.art)
+        let masks = art_rows(tree.mask)
+        assert rows.len() <= TALLEST_TREE_ROWS.to_u64()
+        assert rows.all({ row => row.len() <= 21 })
+        assert tree.sway_rows <= rows.len()
+        assert rows.len() == masks.len()
+        for i in 0..rows.len() {
+            for column in 0..std.num.max(rows[i].len(), masks[i].len()) {
+                let ch = if column < rows[i].len() { rows[i][column] } else { ' ' }
+                let letter = if column < masks[i].len() { masks[i][column] } else { ' ' }
+                let gap = letter == ' ' || letter == CANOPY
+                assert (ch == ' ') == gap
+                let known = letter == LEAVES || letter == LEAVES_ON_CANOPY || letter == WOOD
+                assert gap || known || weathrz.animation.mask_color(letter, [.Reset; 15]) is .Some(_)
+            }
+        }
+    }
+}
+
+test "the tallest tree sets the tallest rows" {
+    let tallest: u64 = 0
+    for tree in TREES { tallest = std.num.max(tallest, tree.art.lines().len()) }
+    assert tallest == TALLEST_TREE_ROWS.to_u64()
+}
+
+test "calm air keeps the trees still" {
+    assert swing(5.0).all({ lean => lean == 0 })
+}
+
+test "the sway grows and quickens with the wind" {
+    let breeze = swing(12.0)
+    assert breeze.contains(1) && breeze.contains(-1)
+    assert breeze.all({ lean => lean.abs() <= 1 })
+    let gale = swing(50.0)
+    assert gale.contains(2) && gale.contains(-2)
+    assert turns(swing(28.0)) > turns(breeze)
+}
+
+test "each wind band starts where the readme says" {
+    assert swing(7.9).all({ lean => lean == 0 })
+    assert swing(8.0).contains(1)
+    assert turns(swing(20.0)) > turns(swing(19.9))
+    assert swing(34.9).all({ lean => lean.abs() <= 1 })
+    assert swing(35.0).contains(2)
+}
+
+test "the crown bends more at the top" {
+    assert row_lean(0, 6, 1) == 1
+    assert row_lean(5, 6, 1) == 0
+    assert row_lean(5, 6, 2) == 0
+    assert row_lean(3, 6, 2) == 1
+    assert row_lean(6, 6, 2) == 0
+    assert row_lean(0, 0, 2) == 0
+}

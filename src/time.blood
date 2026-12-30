@@ -1,0 +1,154 @@
+/// Points in time, to the millisecond. `Civil` is what a wall clock shows, with no zone;
+/// `Utc` is a moment. They are separate types so that one is never taken for the other.
+/// A length of time is a plain `i64` of milliseconds, and a calendar day is `std.time.Date`.
+namespace weathrz.time
+
+pub const SECOND: i64 = 1000
+pub const MINUTE: i64 = 60_000
+pub const HOUR: i64 = 3_600_000
+pub const DAY: i64 = 86_400_000
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Civil { pub ms: i64 }
+
+@derive(Copy, Eq, Ord, Hash)
+pub struct Utc { pub ms: i64 }
+
+/// A time of day in whole seconds since midnight.
+@derive(Copy, Eq, Ord, Hash)
+pub struct Tod { pub secs: u32 }
+
+/// The day, or nothing when the calendar has no such day.
+pub fn day(year: i32, month: u32, day: u32) -> Option<std.time.Date> {
+    if month < 1 || month > 12 || day < 1 || day > 31 { return .None }
+    (try std.time.date(year, std.time.Month(month.to_u8()), std.time.Day(day.to_u8()))).ok()
+}
+
+/// Reads `2026-10-31`; the zeros in front may be missing.
+pub fn parse_day(text: str) -> Option<std.time.Date> {
+    let parts = text.trim().split("-")
+    if parts.len() != 3 { return .None }
+    let numbers: [u32; 3] = [0, 0, 0]
+    let digits: [u64; 3] = [4, 2, 2]
+    for i in 0..3u64 {
+        if parts[i].len() > digits[i] { return .None }
+        numbers[i] = std.num.parse_u32(parts[i]) catch { _ => return .None }
+    }
+    day(numbers[0].to_i32(), numbers[1], numbers[2])
+}
+
+pub fn days_between(from: std.time.Date, to: std.time.Date) -> i64 {
+    std.time.days_from_civil(to) - std.time.days_from_civil(from)
+}
+
+pub fn Civil.at(date: std.time.Date, hour: u32, minute: u32, second: u32) -> Civil {
+    let secs = hour.to_i64() * 3600 + minute.to_i64() * 60 + second.to_i64()
+    Civil { ms: std.time.days_from_civil(date) * DAY + secs * SECOND }
+}
+
+/// For fixed dates in tables and tests; a day the calendar does not have is a bug and traps.
+pub fn Civil.of(year: i32, month: u32, day_of_month: u32, hour: u32, minute: u32) -> Civil {
+    let date = day(year, month, day_of_month)
+    assert date is .Some(_)
+    Civil.at(date ?? std.time.Date { year: 1970, month: 1, day: 1 }, hour, minute, 0)
+}
+
+pub fn Civil.date(c: Civil) -> std.time.Date { std.time.civil_from_days(weathrz.util.div_floor(c.ms, DAY)) }
+pub fn Civil.tod(c: Civil) -> Tod { Tod { secs: (weathrz.util.mod_floor(c.ms, DAY) / SECOND).to_u32() } }
+pub fn Civil.year(c: Civil) -> i32 { c.date().year }
+pub fn Civil.month(c: Civil) -> u32 { c.date().month.to_u32() }
+pub fn Civil.day(c: Civil) -> u32 { c.date().day.to_u32() }
+pub fn Civil.hour(c: Civil) -> u32 { c.tod().hour() }
+pub fn Civil.minute(c: Civil) -> u32 { c.tod().minute() }
+pub fn Civil.second(c: Civil) -> u32 { c.tod().second() }
+pub fn Civil.weekday(c: Civil) -> std.time.Weekday { std.time.weekday(c.date()) }
+pub fn Civil.plus(c: Civil, ms: i64) -> Civil { Civil { ms: c.ms + ms } }
+pub fn Civil.since(c: Civil, earlier: Civil) -> i64 { c.ms - earlier.ms }
+
+/// Whole seconds since 1970 as this clock reads them, rounded down.
+pub fn Civil.seconds(c: Civil) -> i64 { weathrz.util.div_floor(c.ms, SECOND) }
+
+/// The moment this clock reading is, in a zone `offset_secs` east of UTC.
+pub fn Civil.to_utc(c: Civil, offset_secs: i64) -> Utc { Utc { ms: c.ms - offset_secs * SECOND } }
+
+pub fn Utc.now() -> Utc needs { std.sys.Clock } {
+    Utc { ms: weathrz.util.div_floor(std.sys.Clock.wall().ns, 1_000_000) }
+}
+
+pub fn Utc.plus(t: Utc, ms: i64) -> Utc { Utc { ms: t.ms + ms } }
+pub fn Utc.since(t: Utc, earlier: Utc) -> i64 { t.ms - earlier.ms }
+pub fn Utc.seconds(t: Utc) -> i64 { weathrz.util.div_floor(t.ms, SECOND) }
+pub fn Utc.to_civil(t: Utc, offset_secs: i64) -> Civil { Civil { ms: t.ms + offset_secs * SECOND } }
+
+pub fn Tod.of(hour: u32, minute: u32) -> Tod { Tod { secs: hour * 3600 + minute * 60 } }
+pub fn Tod.hour(t: Tod) -> u32 { t.secs / 3600 }
+pub fn Tod.minute(t: Tod) -> u32 { t.secs / 60 % 60 }
+pub fn Tod.second(t: Tod) -> u32 { t.secs % 60 }
+
+/// `06:05`
+pub fn Tod.hhmm(t: Tod) -> str {
+    "${weathrz.util.zeros(t.hour().to_u64(), 2)}:${weathrz.util.zeros(t.minute().to_u64(), 2)}"
+}
+
+/// Reads `06:05` or `06:05:09`.
+pub fn Tod.parse(text: str) -> Option<Tod> {
+    let parts = text.split(":")
+    if parts.len() < 2 || parts.len() > 3 { return .None }
+    let secs: u32 = 0
+    let limits: [u32; 3] = [24, 60, 60]
+    let weights: [u32; 3] = [3600, 60, 1]
+    for i in 0..parts.len() {
+        if parts[i].is_empty() || parts[i].len() > 2 { return .None }
+        let n = std.num.parse_u32(parts[i]) catch { _ => return .None }
+        if n >= limits[i] { return .None }
+        secs += n * weights[i]
+    }
+    .Some(Tod { secs })
+}
+
+/// `2026-10-31T21:05:00`
+pub impl std.Show for Civil {
+    fn show(x: Self, mut s: str) {
+        let tod = x.tod()
+        s.push(std.time.format_date(x.date()))
+        s.push("T")
+        s.push(tod.hhmm())
+        s.push(":")
+        s.push(weathrz.util.zeros(tod.second().to_u64(), 2))
+    }
+}
+
+pub impl std.Show for Utc {
+    fn show(x: Self, mut s: str) {
+        Civil { ms: x.ms }.show(mut s)
+        s.push("Z")
+    }
+}
+
+pub impl std.Show for Tod {
+    fn show(x: Self, mut s: str) { s.push(x.hhmm()) }
+}
+
+priv fn read_tod(bytes: [u8], mut at: u64) -> Tod fails { std.json.Bad } {
+    let start = at
+    let text = std.json.get_str(bytes, mut at)?
+    match Tod.parse(text) {
+        .Some(tod) => tod
+        .None => fail std.json.Bad { at: start, expected: "a time of day", found: .Str }
+    }
+}
+
+/// In JSON a time of day is `"06:05:00"`.
+pub impl std.Json for Tod {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let text = "${x.hhmm()}:${weathrz.util.zeros(x.second().to_u64(), 2)}"
+        std.json.put_str(mut out, mut at, text)
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { read_tod(bytes, mut at)? }
+    fn from_json_at(bytes: [u8], mut at: u64, _depth: u64) -> Self fails { std.json.Bad } {
+        read_tod(bytes, mut at)?
+    }
+    fn absent() -> Self fails { std.json.Bad } {
+        fail std.json.Bad { at: 0, expected: "a time of day", found: .Missing }
+    }
+}

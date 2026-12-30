@@ -1,0 +1,44 @@
+namespace weathrz.animation
+
+const BAG_IDS: [str; 5] = ["a", "b", "c", "d", "e"]
+
+priv fn draw_ids(mut bag: ShuffleBag, count: u64, ready: [str], mut rng: weathrz.rng.Rng) -> Vec<str> {
+    let out: Vec<str> = []
+    for _ in 0..count { out.push(bag.next(BAG_IDS, ready, mut rng) ?? "nothing") }
+    out
+}
+
+test "every id flies once per cycle" {
+    let bag = ShuffleBag.new()
+    let rng = weathrz.rng.Rng.from_seed(1)
+    for _ in 0..4u64 {
+        let cycle = draw_ids(mut bag, 5, BAG_IDS, mut rng)
+        cycle.sort()
+        assert cycle == BAG_IDS[..].to_vec()
+    }
+}
+
+test "a new cycle never repeats the last flyer" {
+    for seed in 0..50u64 {
+        let bag = ShuffleBag.new()
+        let rng = weathrz.rng.Rng.from_seed(seed)
+        let flights = draw_ids(mut bag, 40, BAG_IDS, mut rng)
+        for i in 1..flights.len() { assert flights[i] != flights[i - 1] }
+    }
+}
+
+test "ineligible flyers wait for their turn" {
+    let bag = ShuffleBag.new()
+    let rng = weathrz.rng.Rng.from_seed(2)
+    assert !draw_ids(mut bag, 8, ["a", "b", "d", "e"], mut rng).contains("c")
+    assert bag.len() <= BAG_IDS.len()
+    assert draw_ids(mut bag, 5, BAG_IDS, mut rng).contains("c")
+}
+
+test "nothing eligible gives nothing" {
+    let bag = ShuffleBag.new()
+    let rng = weathrz.rng.Rng.from_seed(3)
+    assert bag.next(BAG_IDS, [], mut rng) == .None
+    assert bag.len() <= BAG_IDS.len()
+    assert bag.len() > 0
+}

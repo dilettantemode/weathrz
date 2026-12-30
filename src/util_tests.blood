@@ -1,0 +1,48 @@
+namespace weathrz.util
+
+test "subtraction stops at zero" {
+    assert less16(3, 5) == 0
+    assert less64(9, 5) == 4
+    assert gap16(3, 5) == 2 && gap16(5, 3) == 2
+}
+
+test "characters are counted, not bytes" {
+    assert width("a·█") == 3
+    assert char_at("a·█", 2) == .Some('█')
+    assert char_at("a", 1) == .None
+    assert text(chars("a·█")) == "a·█"
+}
+
+test "the standard splitters keep empty fields and drop line ends" {
+    assert "a\n\nb\r\n".lines() == ["a", "", "b"]
+    assert "".lines().is_empty()
+    assert "  JP  35.6\t139.7 ".split_whitespace() == ["JP", "35.6", "139.7"]
+    assert "a,b,,c".split(",") == ["a", "b", "", "c"]
+    assert join(["a", "b"], ", ") == "a, b"
+}
+
+test "numbers print without a needless fraction" {
+    assert plain(30.0) == "30"
+    assert plain(-2.5) == "-2.5"
+    assert plain(0.0) == "0"
+    assert fixed(0.25, 1) == "0.2" && fixed(0.35, 1) == "0.3" && fixed(2.5, 0) == "2"
+    assert fixed(-73.998, 2) == "-74.00"
+    assert zeros(7, 2) == "07"
+}
+
+test "numbers never print with an exponent" {
+    let cases: [(f64, str); 13] = [
+        (1e-5, "0.00001"), (1e-7, "0.0000001"), (-1.25e-7, "-0.000000125"), (0.0001, "0.0001"),
+        (1e21, "1000000000000000000000"), (-1.5e21, "-1500000000000000000000"), (1e16, "10000000000000000"),
+        (1.2345678901234567e19, "12345678901234567000"), (123456789012345.6, "123456789012345.6"),
+        (-0.0, "-0"), (51.48, "51.48"), (-6.2088, "-6.2088"), (100.0, "100"),
+    ]
+    for entry in cases { assert plain(entry.0) == entry.1 }
+    assert plain(1.7976931348623157e308).len() == 309
+    assert plain(5e-324).len() == 326
+}
+
+test "floor division follows the sign" {
+    assert div_floor(-1, 60) == -1 && mod_floor(-1, 60) == 59
+    assert div_floor(120, 60) == 2 && mod_floor(120, 60) == 0
+}

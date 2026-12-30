@@ -1,0 +1,19 @@
+namespace weathrz.libm
+
+/// Angles and the C library's sines, as bits; the standard library is one bit off on some.
+const SINES: [(u32, u32); 8] = [
+    (0x39e89769, 0x39e89769), (0x3f000000, 0x3ef57744), (0x40000000, 0x3f68c7b7), (0xc0800000, 0x3f41bdcf),
+    (0x4255b0a9, 0xbc7d08a9), (0x42e87a55, 0xb5d2257c), (0xc3fa2000, 0x3f2c017d), (0x47f12000, 0xbf3d8337),
+]
+
+const POWERS: [(f32, u32); 5] = [
+    (0.229, 0x3e9d72cd), (1.0, 0x3f800000), (2.5, 0x40053561), (12.994, 0x40f8f7ec), (400.0, 0x42f15df8),
+]
+
+test "sines match the C library to the last bit" {
+    for (angle, sine) in SINES { assert sin(std.f32.from_bits(angle)).to_bits() == sine }
+}
+
+test "powers match the C library to the last bit" {
+    for (x, power) in POWERS { assert pow(x, 0.8).to_bits() == power }
+}

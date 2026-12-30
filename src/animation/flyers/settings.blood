@@ -1,0 +1,123 @@
+/// `[sky]` in the settings file: who flies, how often, and what the banner says.
+namespace weathrz.animation
+
+const FLYER_FPS: f32 = 30.0
+const MOST_SPECIALS: u32 = 1000
+const WITCH_NOT_LISTED: str = "'witch' only flies on Halloween nights; ignored"
+const KITE_NOT_LISTED: str =
+    "'kite' is not a flyer; it comes out on windy days (hide it with hide = [\"kite\"]); ignored"
+
+/// How long the sky stays empty between two flights.
+@derive(Copy, Eq, Show)
+pub enum FlightGap { Calm, Normal, Busy, Seconds { seconds: f32 } }
+
+pub fn FlightGap.parse(text: str) -> Option<FlightGap> {
+    let word = std.text.ascii_lower_str(text.trim())
+    match word {
+        "calm" => .Some(.Calm)
+        "normal" => .Some(.Normal)
+        "busy" => .Some(.Busy)
+        _ => {
+            let seconds = std.num.parse_f32(word) catch { _ => return .None }
+            if seconds.is_finite() && seconds >= 1.0 { .Some(.Seconds(seconds)) } else { .None }
+        }
+    }
+}
+
+/// The shortest and the longest gap, in frames.
+pub fn FlightGap.frames(g: FlightGap) -> (u32, u32) {
+    let (low, high): (f32, f32) = match g {
+        .Calm => (120.0, 180.0)
+        .Normal => (40.0, 80.0)
+        .Busy => (20.0, 40.0)
+        .Seconds(gap) => (gap * 0.75, gap * 1.25)
+    }
+    ((low * FLYER_FPS).to_u32(), (high * FLYER_FPS).to_u32())
+}
+
+@derive(Eq)
+pub struct FlyerSettings {
+    pub aircraft: Vec<str>
+    pub characters: Vec<str>
+    pub every: FlightGap = FlightGap.Calm
+    pub specials: u32 = DEFAULT_SPECIALS
+    pub banner: Option<str> = Option<str>.None
+    /// The one flyer to show, over and over, whatever the hour.
+    pub preview: Option<str> = Option<str>.None
+    pub moon_hidden: bool = false
+}
+
+pub fn FlyerSettings.new() -> FlyerSettings {
+    FlyerSettings { aircraft: aircraft_ids(), characters: character_ids() }
+}
+
+priv fn add_once(mut ids: Vec<str>, id: str) { if !ids.contains(id) { ids.push(id.clone()) } }
+
+priv fn listed_aircraft(names: Vec<str>, mut warnings: Vec<str>) -> Vec<str> {
+    let ids: Vec<str> = []
+    for raw in names {
+        let name = raw.trim()
+        if name == WITCH_ID {
+            warnings.push("sky.flyers: $WITCH_NOT_LISTED")
+        } else if find_flyer(name) is .Some(def) && def.kind != .Character {
+            add_once(mut ids, name)
+        } else {
+            let known = weathrz.util.join(aircraft_ids(), ", ")
+            warnings.push("sky.flyers: unknown flyer '$name' ignored (known: $known)")
+        }
+    }
+    if !ids.is_empty() { return ids }
+    if !names.is_empty() { warnings.push("sky.flyers: no known flyers listed; using all of them") }
+    aircraft_ids()
+}
+
+priv fn listed_characters(names: Vec<str>, mut warnings: Vec<str>) -> Vec<str> {
+    let all = character_ids()
+    let ids: Vec<str> = []
+    for raw in names {
+        let name = raw.trim()
+        if all.contains(name) {
+            add_once(mut ids, name)
+        } else if name == WITCH_ID {
+            warnings.push("sky.characters: $WITCH_NOT_LISTED")
+        } else if name == KITE_ID {
+            warnings.push("sky.characters: $KITE_NOT_LISTED")
+        } else {
+            let known = weathrz.util.join(all, ", ")
+            warnings.push("sky.characters: unknown character '$name' ignored (known: $known)")
+        }
+    }
+    if !ids.is_empty() { return ids }
+    if !names.is_empty() { warnings.push("sky.characters: no known characters listed; using all of them") }
+    all
+}
+
+priv fn read_specials(text: str, mut warnings: Vec<str>) -> u32 {
+    let count = std.num.parse_u32(text.trim_view()) catch { _ => std.u32.MAX }
+    if count <= MOST_SPECIALS { return count }
+    warnings.push("sky.specials = \"$text\" is not a whole number from 0 to $MOST_SPECIALS; using $DEFAULT_SPECIALS")
+    DEFAULT_SPECIALS
+}
+
+priv fn read_gap(text: str, mut warnings: Vec<str>) -> FlightGap {
+    if FlightGap.parse(text) is .Some(gap) { return gap }
+    warnings.push(
+        "sky.every = \"$text\" is not calm, normal, busy or a number of seconds (1 or more); using calm",
+    )
+    .Calm
+}
+
+/// The settings, and a warning for everything in them that makes no sense.
+pub fn FlyerSettings.from_config(config: weathrz.config.SkyConfig) -> (FlyerSettings, Vec<str>) {
+    let warnings = config.warnings.clone()
+    let aircraft = listed_aircraft(config.flyers, mut warnings)
+    let characters = listed_characters(config.characters, mut warnings)
+    let settings = FlyerSettings { aircraft: move aircraft, characters: move characters }
+    if config.specials is .Some(text) { settings.specials = read_specials(text, mut warnings) }
+    if config.every is .Some(text) { settings.every = read_gap(text, mut warnings) }
+    if config.banner is .Some(text) {
+        let banner = text.trim()
+        if !banner.is_empty() { settings.banner = .Some(move banner) }
+    }
+    (move settings, move warnings)
+}

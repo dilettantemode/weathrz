@@ -1,0 +1,74 @@
+/// Carnival confetti that flutters down over the whole scene.
+namespace weathrz.animation
+
+pub const CONFETTI_ID: str = "carnival_confetti"
+
+/// The letters of the bright colours that confetti and powder come in.
+const PARTY_LETTERS: [u32; 7] = ['m', 'y', 'g', 'c', 'o', 'r', 'b']
+const CONFETTI_SHAPES: [u32; 6] = [',', '\'', '`', '.', '*', '\'']
+const COLUMNS_PER_BIT: u16 = 3
+const SLOWEST_FALL: f32 = 0.08
+const FASTEST_FALL: f32 = 0.2
+const FLUTTER: f32 = 0.35
+const FLUTTER_SPEED: f32 = 0.15
+const CONFETTI_DRIFT_PER_KMH: f32 = 0.004
+
+@derive(Copy)
+struct ConfettiBit { x: f32, y: f32, fall: f32, phase: f32, ch: u32, letter: u32 }
+
+pub struct Confetti {
+    priv bits: Vec<ConfettiBit>
+    priv drift: f32
+}
+
+pub fn Confetti.new() -> Confetti { Confetti { bits: [], drift: 0.0 } }
+
+priv fn new_bit(width: u16, top: f32, mut rng: weathrz.rng.Rng) -> ConfettiBit {
+    let x = rng.span(0.0, std.num.max(width, 1).to_f32())
+    let fall = rng.span(SLOWEST_FALL, FASTEST_FALL)
+    let phase = rng.span(0.0, std.f32.TAU)
+    let ch = CONFETTI_SHAPES[rng.pick(0, CONFETTI_SHAPES.len() - 1)]
+    let letter = PARTY_LETTERS[rng.pick(0, PARTY_LETTERS.len() - 1)]
+    ConfettiBit { x, y: top, fall, phase, ch, letter }
+}
+
+priv fn step_confetti(mut c: Confetti, width: u16, ground_y: u16, mut rng: weathrz.rng.Rng) {
+    let wanted = (width / COLUMNS_PER_BIT).to_u64()
+    let top = SKY_TOP.to_f32()
+    let floor = ground_y.to_f32()
+    while c.bits.len() < wanted {
+        let bit = new_bit(width, top, mut rng)
+        bit.y = rng.span(top, std.num.max(floor, top + 1.0))
+        c.bits.push(move bit)
+    }
+    c.bits.truncate(wanted)
+    let right = width.to_f32() + 1.0
+    let drift = c.drift
+    for bit in mut c.bits {
+        bit.phase += FLUTTER_SPEED
+        bit.y += bit.fall
+        bit.x += drift + FLUTTER * weathrz.libm.sin(bit.phase) * FLUTTER_SPEED
+        if bit.y >= floor || bit.x < -1.0 || bit.x > right { bit = new_bit(width, top, mut rng) }
+    }
+}
+
+pub impl System for Confetti {
+    fn id(s: Self) -> str { CONFETTI_ID }
+
+    fn layer(s: Self) -> RenderLayer { .Foreground }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool { ctx.events.has(.Carnival) && !ctx.conditions.veils_the_sky() }
+
+    fn on_wind(mut s: Self, wind: Wind) { s.drift = blows_east(wind) * wind.speed_kmh * CONFETTI_DRIFT_PER_KMH }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {
+        step_confetti(mut s, ctx.size.width, ctx.horizon_y, mut rng)
+    }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        for bit in s.bits {
+            if bit.x < 0.0 || bit.y < 0.0 { continue }
+            r.render_char_in_front(bit.x.to_u16(), bit.y.to_u16(), bit.ch, holiday_ink(bit.letter, ctx.colors.palette))
+        }
+    }
+}

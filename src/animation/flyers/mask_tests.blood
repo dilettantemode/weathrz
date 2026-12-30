@@ -1,0 +1,20 @@
+namespace weathrz.animation
+
+test "mask letters name the palette slots in order" {
+    let named = weathrz.util.chars("fusroygGcbBmnNt")
+    assert named == MASK_LETTERS[..].to_vec()
+    assert weathrz.theme.SLOT_NAMES == [
+        "fg", "muted", "subtle", "red", "orange", "yellow", "green", "green_dark",
+        "cyan", "blue", "blue_dark", "magenta", "brown", "brown_dark", "tan",
+    ]
+}
+
+test "a mask letter picks its palette colour" {
+    let palette: [weathrz.render.Color; 15] = [.Reset; 15]
+    for i in 0..15u64 { palette[i] = .Ansi(i.to_u8()) }
+    assert mask_color('f', palette) == .Some(.Ansi(0))
+    assert mask_color('G', palette) == .Some(.Ansi(7))
+    assert mask_color('t', palette) == .Some(.Ansi(14))
+    assert mask_color('x', palette) == .None
+    assert mask_color(' ', palette) == .None
+}

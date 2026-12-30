@@ -1,0 +1,33 @@
+namespace weathrz.golden.app
+
+/// The pinned scenes whose name starts with one of `names` that no longer come out as recorded.
+priv fn changed(names: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in names { out.append_move(weathrz.golden.changed_like("app $name", { s => replay(s) })) }
+    out
+}
+
+test "clear and rainy scenes come out as recorded" { assert changed(["g01", "g02", "g03", "g05", "g06", "g07"]) == [] }
+test "a night storm comes out as recorded" { assert changed(["g04", "undated_"]) == [] }
+test "Halloween, Christmas and the new year come out as recorded" { assert changed(["g08", "g09", "g10"]) == [] }
+test "a flag, silence, a kite and a dragon come out as recorded" { assert changed(["g11", "g12", "g13", "g14"]) == [] }
+test "cards and small panes come out as recorded" { assert changed(["g15", "g16", "g17", "g18", "help_", "details_"]) == [] }
+
+test "clear and cloudy skies come out as recorded" { assert changed(["m_clear", "m_partly", "m_cloudy", "m_overcast"]) == [] }
+test "fog and rain come out as recorded" { assert changed(["m_fog", "m_drizzle", "m_rain", "m_freezing"]) == [] }
+test "snow comes out as recorded" { assert changed(["m_snow"]) == [] }
+test "thunder comes out as recorded" { assert changed(["m_thunder"]) == [] }
+test "every theme comes out as recorded" { assert changed(["theme_"]) == [] }
+
+test "holidays in Asia come out as recorded" { assert changed(["h_jp", "h_cn", "h_in", "h_th", "h_sg", "h_ph", "h_kr", "h_vn", "h_pk", "h_bd", "h_my"]) == [] }
+test "holidays in Indonesia come out as recorded" { assert changed(["h_id"]) == [] }
+test "holidays elsewhere come out as recorded" {
+    assert changed(["h_us", "h_br", "h_gb", "h_fr", "h_de", "h_tr", "h_eg", "h_au", "h_mx", "h_ru", "h_et", "h_ng"]) == []
+}
+
+test "waiting for a reading and getting one come out as recorded" { assert changed(["loading", "reading_", "never_online", "offline_saved"]) == [] }
+test "five minutes without a network come out as recorded" { assert changed(["offline_after"]) == [] }
+test "a question about the place comes out as recorded" { assert changed(["prompt"]) == [] }
+test "resizes, slow frames and fewer colours come out as recorded" { assert changed(["resizes", "idle", "support_", "dated_"]) == [] }
+test "hidden parts come out as recorded" { assert changed(["hidden_"]) == [] }
+test "three minutes at sunset come out as recorded" { assert changed(["long_day"]) == [] }

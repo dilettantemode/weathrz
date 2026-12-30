@@ -1,0 +1,133 @@
+namespace weathrz.cli
+
+priv fn accepted(args: [str]) -> Cli fails { Stop } {
+    match parse(args) { .Ok(given) => given.clone(), .Err(stop) => fail stop.clone() }
+}
+
+priv fn refused(args: [str]) -> Stop fails { std.NotFound } {
+    match parse(args) { .Ok(_) => fail std.NotFound {}, .Err(stop) => stop.clone() }
+}
+
+test "theme flags" {
+    let given = accepted(["--theme", "gruvbox"])?
+    assert given.theme == .Some("gruvbox")
+    assert !given.list_themes
+    let list = accepted(["--list-themes"])?
+    assert list.list_themes
+    assert list.theme is .None
+}
+
+test "event preview flags" {
+    assert accepted(["--event", "halloween"])?.event == .Some("halloween")
+    assert accepted(["--country", "jp"])?.country == .Some("jp")
+    assert accepted(["--event", "id:nyepi"])?.event == .Some("id:nyepi")
+    assert accepted(["--date", "2026-10-31T17:55"])?.date == .Some("2026-10-31T17:55")
+    assert accepted(["--list-events"])?.list_events
+    assert accepted(["--event", "nyepi"])?.event == .Some("nyepi")
+    assert refused(["--event", "halloween", "--date", "2026-10-31"])?.code == 2
+}
+
+test "the country help names every country" {
+    let help = refused(["--help"])?.text
+    let at = help.find("Use this country's holidays:")?
+    let codes = help[at..at + 200].clone()
+    for (code, _) in weathrz.events.COUNTRIES { assert codes.contains(" $code") }
+}
+
+test "flyer flags" {
+    for id in ["witch", "caped-hero", "kite"] {
+        assert accepted(["--flyer", id.clone()])?.flyer == .Some(FlyerId { id: id.clone() })
+    }
+    assert accepted(["--list-flyers"])?.list_flyers
+    assert accepted(["--self-update"])?.self_update
+    let unknown = refused(["--flyer", "jumbo"])?
+    assert unknown.code == 2
+    assert unknown.text.contains("plane")
+}
+
+test "the air quality preview takes 0 to 500" {
+    assert accepted(["--aqi", "0"])?.aqi == .Some(Aqi { value: 0 })
+    assert accepted(["--aqi", "500"])?.aqi == .Some(Aqi { value: 500 })
+    assert refused(["--aqi", "501"])?.text.contains("501 is not in 0..=500")
+    assert refused(["--aqi", "abc"])?.code == 2
+    assert refused(["--aqi", "-1"])?.code == 2
+    assert CREDITS.contains("air-quality-api.open-meteo.com")
+}
+
+test "short flags, joined flags and values" {
+    let given = accepted(["-nl", "-s", "partly-cloudy"])?
+    assert given.night && given.leaves
+    assert given.simulate == .Some(.PartlyCloudy)
+    assert accepted(["--simulate=snow"])?.simulate == .Some(.Snow)
+    assert accepted([])?.simulate is .None
+}
+
+test "coordinates may start with a minus sign, other values may not" {
+    assert accepted(["--location", "-6.2,106.8"])?.location == .Some("-6.2,106.8")
+    for flag in ["--theme", "--locate", "--date", "--event", "--country"] {
+        let stop = refused([flag.clone(), "--night"])?
+        assert stop.code == 2
+        assert stop.text.contains("a value is required for '$flag <")
+    }
+}
+
+test "flags that exclude each other" {
+    assert refused(["--imperial", "--metric"])?.text.contains("cannot be used with")
+    assert refused(["--metric", "--imperial"])?.code == 2
+    assert refused(["--location", "Lisbon", "--auto-location"])?.code == 2
+}
+
+test "unknown flags and values are refused with a hint" {
+    let typo = refused(["--nigt"])?
+    assert typo.code == 2
+    assert typo.text.contains("'--night'")
+    assert refused(["lisbon"])?.code == 2
+    let stop = refused(["--simulate", "hail"])?
+    assert stop.code == 2
+    assert stop.text.contains("invalid value 'hail'")
+    assert stop.text.contains("thunderstorm-hail")
+}
+
+test "simulate without a condition lists them all" {
+    let lines: Vec<Vec<str>> = [["--simulate"], ["-s"], ["--simulate", "--night"], ["--simulate="]]
+    for args in lines {
+        let stop = refused(args)?
+        assert stop.code == 1
+        assert stop.text.starts_with("error: a value is required for '--simulate <CONDITION>'")
+        assert stop.text.contains("\n\n  Clear Skies:\n    clear              - Clear sunny sky\n")
+        assert stop.text.ends_with("  weathrz -s thunderstorm -n")
+    }
+}
+
+test "help and version end well" {
+    let short = refused(["-h"])?
+    assert short.code == 0
+    assert short.text.starts_with("$TAGLINE\n\n$CREDITS\n\nUsage: weathrz")
+    assert !short.text.contains("Clear Skies")
+    let long = refused(["--help"])?
+    assert long.code == 0
+    assert long.text.contains("openstreetmap.org/copyright")
+    assert long.text.contains("Thunderstorm with hail")
+    assert refused(["-V"])? == Stop { text: "weathrz ${weathrz.VERSION}", code: 0 }
+    assert refused(["--version"])?.text.contains("CC BY 4.0")
+}
+
+test "every shell gets a completion script" {
+    for name in ["bash", "fish", "zsh"] {
+        let .Some(shell) = accepted(["--completions", name.clone()])?.completions else { fail std.NotFound {} }
+        let script = completions(shell)
+        assert script.contains("weathrz")
+        assert script.contains("list-events")
+        assert script.contains("partly-cloudy")
+    }
+    assert refused(["--completions", "tcsh"])?.code == 2
+}
+
+test "the arguments come from the environment" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.push_arg("--night")
+        assert from_env() is .Ok(given) && given.night
+        std.sys.Env.Test.push_arg_bytes([255, 254])
+        assert from_env() is .Err(stop) && stop.code == 2
+    }
+}

@@ -1,0 +1,73 @@
+namespace weathrz.scene
+
+test "a bare crown edge stays open" {
+    let rows: [str; 4] = ["    _.-~~-._", "  .-'.-\"`.-'-.", "   '-.\\%%/.-'", "       %%"]
+    // Nothing above the left corner, and nothing below the lower left edge.
+    assert weathrz.animation.bare_edge(rows, 1, 2, '.')
+    assert weathrz.animation.bare_edge(rows, 2, 3, '\'')
+    assert weathrz.animation.bare_edge(rows, 0, 4, '_')
+    // The next row runs under it.
+    assert !weathrz.animation.bare_edge(rows, 1, 4, '\'')
+    assert !weathrz.animation.bare_edge(rows, 2, 7, '\\')
+}
+
+priv fn drawn(garden: Garden, width: u16) -> Vec<str> {
+    let r = weathrz.render.Renderer.headless(width, 32)
+    let colors = plain_colors()
+    World.new(width, 32, weathrz.hide.HiddenDecorations {}).render(mut r, SceneContext { colors, garden, glow_windows: false })
+    r.text().lines()
+}
+
+priv fn row_with(rows: Vec<str>, text: str) -> u64 fails { std.NotFound } {
+    let at = rows.find_index { row => row.contains(text) }
+    at ?? fail std.NotFound {}
+}
+
+/// How many baubles hang in these columns of these rows.
+priv fn baubles(rows: Vec<str>, from: u64, to: u64, left: u64, right: u64) -> u64 {
+    let n: u64 = 0
+    for y in from..to {
+        for x in left..std.num.min(right, rows[y].len()) {
+            if weathrz.util.char_at(rows[y], x) == .Some('o') { n += 1 }
+        }
+    }
+    n
+}
+
+test "Christmas hangs ornaments on the crown only" {
+    let plain = drawn(plain_garden(), 110)
+    let festive = drawn(Garden { ornaments: .Some(0), ..plain_garden() }, 110)
+    let below_top = row_with(plain, ".-\"`.-'-.")?
+    let crown = below_top - 1
+    let column = plain[below_top].find(".-\"`")? - 4
+    let trunk = crown + 7
+    assert baubles(plain, crown, trunk, column, column + 16) == 0
+    assert baubles(festive, crown, trunk, column, column + 16) >= 3
+    for y in trunk..trunk + 3 { assert plain[y] == festive[y] }
+}
+
+test "a leafless winter tree still gets baubles on its branches" {
+    let bare = Garden { main: .Bare, second: .Bare, ..plain_garden() }
+    let plain = drawn(bare, 110)
+    let festive = drawn(Garden { ornaments: .Some(0), ..bare }, 110)
+    let trunk = row_with(plain, "\\//")?
+    assert baubles(plain, trunk - 4, trunk, 0, 20) == 0
+    assert baubles(festive, trunk - 4, trunk, 0, 20) >= 2
+    for y in trunk..trunk + 4 { assert plain[y] == festive[y] }
+}
+
+test "the crown sways and its trunk stands" {
+    let still = drawn(plain_garden(), 110)
+    let swayed = drawn(Garden { sway: 1, ..plain_garden() }, 110)
+    let crown = row_with(still, ".-\"`.-'-.")?
+    let column = still[crown].find(".-\"`")?
+    assert swayed[crown].find(".-\"`")? == column + 1
+    let trunk = crown - 1 + 7
+    assert still[trunk][column..column + 12] == swayed[trunk][column..column + 12]
+    assert still[trunk].contains("%%")
+}
+
+test "the second tree needs a wide pane" {
+    assert !drawn(plain_garden(), 120).any({ row => row.contains("#o#\\#|#/###") })
+    assert drawn(plain_garden(), 126).any({ row => row.contains("#o#\\#|#/###") })
+}

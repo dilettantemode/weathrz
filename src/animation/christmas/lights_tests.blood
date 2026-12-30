@@ -1,0 +1,34 @@
+namespace weathrz.animation
+
+priv fn christmas_stage() -> Stage {
+    let stage = halloween_stage(.Clear, false)
+    stage.events = events_at(weathrz.time.Civil.of(2026, 12, 20, 21, 0))
+    stage
+}
+
+test "the lights twinkle at night and rest by day" {
+    let night = bulbs(TEST_DOOR, false, 0)
+    let day = bulbs(TEST_DOOR, true, 0)
+    assert night.len() >= 30
+    assert day.len() == night.len()
+    for i in 0..night.len() {
+        assert night[i].ch == 'o'
+        if i > 0 { assert night[i].letter != night[i - 1].letter }
+        assert day[i] == Bulb { ch: '.', letter: UNLIT_LETTER, ..night[i] }
+    }
+    assert bulbs(TEST_DOOR, false, TWINKLE_TICKS)[0].letter != night[0].letter
+}
+
+test "the lights only hang around Christmas" {
+    let lights = ChristmasLights.new()
+    assert !lights.is_active(halloween_stage(.Clear, false).context())
+    assert lights.is_active(christmas_stage().context())
+}
+
+test "the lights are drawn on the eave" {
+    let lights = ChristmasLights.new()
+    let r = weathrz.render.Renderer.headless(110, 32)
+    lights.render(mut r, christmas_stage().context())
+    let eave = r.text().split("\n")[25 - 10 + 4].clone()
+    assert std.text.count(eave, "o") >= 15
+}

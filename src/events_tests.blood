@@ -1,0 +1,711 @@
+namespace weathrz.events
+
+/// `2026-10-31T21:00`
+priv fn when(text: str) -> weathrz.time.Civil {
+    let read = weathrz.clock.parse_date_arg(text, weathrz.time.Civil { ms: 0 })
+    assert read is .Ok(_)
+    match read { .Ok(at) => at, .Err(_) => weathrz.time.Civil { ms: 0 } }
+}
+
+priv fn hours(n: i64) -> i64 { n * weathrz.time.HOUR }
+priv fn minutes(n: i64) -> i64 { n * weathrz.time.MINUTE }
+
+/// The bundled holiday with this id, which must be there.
+priv fn bundled(id: str) -> EventDef {
+    let days = bundled_days()
+    let at = days.find_index({ def => def.id == id })
+    assert at is .Some(_)
+    days[at ?? 0].clone()
+}
+
+priv fn rows_of(def: EventDef) -> Vec<Dated> {
+    match def.dates { .Listed { dates, .. } => dates.clone(), _ => [] }
+}
+
+priv fn on_in(text: str, country: str) -> ActiveEvents { resolve(when(text), EventSettings.in_country(country)) }
+
+priv fn greeted(a: ActiveEvents) -> Vec<str> { a.greetings().map({ greeting => greeting.def.id.clone() }) }
+
+priv fn greeting_id(a: ActiveEvents) -> str { if a.greeting() is .Some(greeting) { greeting.def.id.clone() } else { "" } }
+
+priv fn greeting_words(a: ActiveEvents) -> str { if a.greeting() is .Some(greeting) { greeting.text.clone() } else { "" } }
+
+priv fn window(def: EventDef, now: weathrz.time.Civil) -> Option<(weathrz.time.Civil, weathrz.time.Civil)> {
+    let at = next_occurrence(def, now)?
+    .Some((at.start, at.end))
+}
+
+/// What a holiday says at a time, in a country, or nothing.
+priv fn says(id: str, text: str, country: Option<str>) -> str {
+    let def = bundled(id)
+    let now = when(text)
+    let .Some(at) = next_occurrence(def, now) else { return "" }
+    if at.start > now { return "" }
+    greeting_text(def, at, now, country) ?? ""
+}
+
+priv fn failure(found: Result<EventDef, str>) -> str { match found { .Ok(_) => "", .Err(message) => message.clone() } }
+priv fn id_found(found: Result<EventDef, str>) -> str { match found { .Ok(def) => def.id.clone(), .Err(_) => "" } }
+
+/// Jakarta's place, whose clocks are seven hours ahead of UTC.
+priv fn in_jakarta() -> EventSettings {
+    EventSettings {
+        place: .Some(Place { latitude: -6.2088, longitude: 106.8456 }),
+        zone: weathrz.clock.Zone.fixed(7 * 3600),
+        ..EventSettings.in_country("ID")
+    }
+}
+
+priv fn length_at(def: EventDef, now: weathrz.time.Civil) -> i64 {
+    if next_occurrence(def, now) is .Some(at) { at.end.since(at.start) } else { 0 }
+}
+
+test "Halloween runs from midnight to six the next morning" {
+    for (text, expected) in [
+        ("2026-10-30T23:59", false),
+        ("2026-10-31T00:00", true),
+        ("2026-10-31T21:00", true),
+        ("2026-11-01T05:59", true),
+        ("2026-11-01T06:00", false),
+        ("2027-10-31T12:00", true),
+        ("2026-07-01T12:00", false),
+    ] {
+        assert on_in(text, "ID").contains(HALLOWEEN) == expected
+    }
+}
+
+test "settings switch events off" {
+    let night = when("2026-10-31T21:00")
+    let off = EventSettings { enabled: false, ..EventSettings.in_country("ID") }
+    assert !resolve(night, off).contains(HALLOWEEN)
+    assert resolve(night, off).greeting() is .None
+    let disabled = EventSettings { disabled: [HALLOWEEN], ..EventSettings.in_country("ID") }
+    assert !resolve(night, disabled).contains(HALLOWEEN)
+    assert !disabled.allows(HALLOWEEN)
+    assert EventSettings.in_country("ID").allows(HALLOWEEN)
+}
+
+test "the next window is the current or the coming one" {
+    let def = bundled(HALLOWEEN)
+    let this_year = (when("2026-10-31T00:00"), when("2026-11-01T06:00"))
+    assert window(def, when("2026-10-13T09:00")) == .Some(this_year)
+    assert window(def, when("2026-10-31T22:00")) == .Some(this_year)
+    assert window(def, when("2026-11-01T07:00")) == .Some((when("2027-10-31T00:00"), when("2027-11-01T06:00")))
+}
+
+test "Christmas lights and Christmas run their days" {
+    for (text, lights, christmas) in [
+        ("2026-12-14T23:59", false, false),
+        ("2026-12-15T00:00", true, false),
+        ("2026-12-23T23:59", true, false),
+        ("2026-12-24T00:00", true, true),
+        ("2026-12-26T23:59", true, true),
+        ("2026-12-27T00:00", false, false),
+    ] {
+        let active = on_in(text, "ID")
+        assert active.contains(CHRISTMAS_LIGHTS) == lights
+        assert active.contains(CHRISTMAS) == christmas
+    }
+}
+
+test "New Year crosses into the next year" {
+    for (text, expected) in [
+        ("2026-12-31T19:59", false),
+        ("2026-12-31T20:00", true),
+        ("2027-01-01T00:00", true),
+        ("2027-01-01T23:59", true),
+        ("2027-01-02T00:00", false),
+    ] {
+        assert on_in(text, "ID").contains(NEW_YEAR) == expected
+    }
+    let new_year = bundled(NEW_YEAR)
+    assert window(new_year, when("2027-01-01T10:00")) == .Some((when("2026-12-31T20:00"), when("2027-01-02T00:00")))
+    assert showcase_after(new_year, when("2026-12-01T00:00")) == .Some(when("2026-12-31T23:00"))
+}
+
+test "the New Year greeting counts down, then wishes" {
+    assert says(NEW_YEAR, "2026-12-31T23:12", .Some("ID")) == "2027 in 00:48"
+    assert says(NEW_YEAR, "2026-12-31T20:00", .Some("ID")) == "2027 in 04:00"
+    assert says(NEW_YEAR, "2027-01-01T00:05", .Some("ID")) == "Happy New Year 2027"
+    assert says(CHRISTMAS, "2026-12-24T21:00", .Some("ID")) == "Merry Christmas"
+    assert says(CHRISTMAS_LIGHTS, "2026-12-20T21:00", .Some("ID")) == ""
+}
+
+test "the countdown ignores the seconds" {
+    let def = bundled(NEW_YEAR)
+    let late = when("2026-12-31T23:59").plus(59_999)
+    let .Some(at) = next_occurrence(def, late) else { assert false; return }
+    assert greeting_text(def, at, late, .None) == .Some("2027 in 00:01")
+}
+
+test "Christmas Eve night runs from seven to five" {
+    for (text, expected) in [
+        ("2026-12-24T18:59", false),
+        ("2026-12-24T19:00", true),
+        ("2026-12-25T04:59", true),
+        ("2026-12-25T05:00", false),
+        ("2026-12-25T21:00", false),
+    ] {
+        assert is_christmas_eve_night(when(text)) == expected
+    }
+}
+
+test "only events with words greet" {
+    assert on_in("2026-12-20T21:00", "ID").greeting() is .None
+    let eve = on_in("2026-12-24T21:00", "ID")
+    assert greeting_id(eve) == CHRISTMAS
+    assert eve.now == when("2026-12-24T21:00")
+}
+
+test "the showcase is the highlight of the next time round" {
+    let now = when("2026-10-20T09:00")
+    for (id, expected) in [
+        (HALLOWEEN, "2026-10-31T21:00"),
+        (IMLEK, "2027-02-05T23:00"),
+        (PASKAH, "2027-03-28T10:00"),
+        (IDULFITRI, "2027-03-09T21:00"),
+        (NYEPI, "2027-03-08T21:00"),
+        (MUDIK, "2027-03-07T10:00"),
+    ] {
+        assert showcase_after(bundled(id), now) == .Some(when(expected))
+    }
+    let settings = EventSettings.in_country("ID")
+    for def in home_days() {
+        if !def.belongs_to(.Some("ID")) { continue }
+        let .Some(showcase) = showcase_after(def, now) else { assert false; return }
+        assert resolve(showcase, settings).contains(def.id)
+    }
+}
+
+test "the greeting comes from the active event" {
+    let .Some(greeting) = on_in("2026-10-31T10:00", "ID").greeting() else { assert false; return }
+    assert greeting.text == "Happy Halloween" && greeting.def.nerd_icon == 0xf0bbf
+    assert ActiveEvents.none().greeting() is .None
+}
+
+test "past the tables moon days are calculated and announced ones go quiet" {
+    let later = when("2029-01-10T09:00")
+    let .Some(imlek) = next_occurrence(bundled(IMLEK), later) else { assert false; return }
+    assert imlek.start == when("2029-02-12T18:00")
+    assert imlek.era == 2580 && imlek.tentative
+    assert next_occurrence(bundled(ISRA_MIKRAJ), later) is .Some(_)
+    assert next_occurrence(bundled("in:diwali"), later) is .None
+    assert next_occurrence(bundled(PASKAH), later) is .Some(_)
+    let listing = format_listing(later, EventSettings.in_country("ID"))
+    assert listing.contains("id:imlek          2029-02-12 18:00 → 02-28 00:00  (tentative)")
+    assert listing.contains("id:paskah         2029-04-01 00:00")
+}
+
+test "Islamic eves begin at the real sunset" {
+    let jakarta = in_jakarta()
+    let .Some(place) = jakarta.place else { assert false; return }
+    let sunset = local_sunset(place, when("2027-03-09").date(), jakarta.zone) ?? when("2027-03-09T18:00")
+    assert sunset.hour() != 18 || sunset.minute() != 0
+    let before = resolve(sunset.plus(minutes(-3)), jakarta)
+    let after = resolve(sunset.plus(minutes(3)), jakarta)
+    assert !before.contains(IDULFITRI) && before.contains(RAMADAN)
+    assert after.contains(IDULFITRI) && !after.contains(RAMADAN)
+    assert greeting_words(after) == "Takbiran Night"
+    assert resolve(when("2027-02-05T18:00"), jakarta).contains(IMLEK)
+    assert on_in("2027-03-09T18:00", "ID").contains(IDULFITRI)
+}
+
+test "a far sunset holds its place all evening" {
+    let evenings: [(Place, i64, str, [str; 3]); 2] = [
+        (Place { latitude: 51.5, longitude: -0.13 }, 0, ISRA_MIKRAJ, ["2027-12-25T16:30", "2027-12-26T00:30", "2027-12-26T01:30"]),
+        (Place { latitude: 59.9, longitude: 10.75 }, 2, IDULADHA, ["2027-05-16T22:30", "2027-05-17T01:00", "2027-05-17T03:50"]),
+    ]
+    for (place, zone, id, times) in evenings {
+        let settings = EventSettings { place: .Some(place), zone: weathrz.clock.Zone.fixed(zone * 3600), ..EventSettings.in_country("ID") }
+        let def = bundled(id)
+        let .Some(first) = settings.occurrence_at(def, when(times[0])) else { assert false; return }
+        assert first.start.hour() != 18
+        for text in times {
+            let .Some(later) = settings.occurrence_at(def, when(text)) else { assert false; return }
+            assert later.start == first.start
+        }
+    }
+}
+
+test "overlapping greetings take turns every ten seconds" {
+    let indonesia = EventSettings.in_country("ID")
+    let start = when("2027-12-25T19:00")
+    assert greeted(resolve(start, indonesia)) == [ISRA_MIKRAJ, CHRISTMAS]
+    let first = greeting_id(resolve(start, indonesia))
+    assert greeting_id(resolve(start.plus(10_000), indonesia)) != first
+    assert greeting_id(resolve(start.plus(20_000), indonesia)) == first
+    assert greeting_id(resolve(start.plus(9_000), indonesia)) == first
+    let alone = when("2027-12-24T19:00")
+    for second in 0..60i64 {
+        assert greeting_id(resolve(alone.plus(second * 1000), indonesia)) == greeting_id(resolve(alone, indonesia))
+    }
+}
+
+test "a named place brings its own country" {
+    let settings = EventSettings.new()
+    settings.named = .Some(NamedPlace { latitude: 1.4927, longitude: 103.7414, country: .Some("MY") })
+    settings.locate(1.4927, 103.7414)
+    assert settings.country == .Some("MY")
+    settings.named = .Some(NamedPlace { latitude: 1.29, longitude: 103.85, country: .None })
+    settings.locate(1.29, 103.85)
+    // A place outside the bundled countries keeps the yearly events only.
+    assert settings.country is .None
+    // Moving elsewhere drops the name's country.
+    settings.locate(-6.2088, 106.8456)
+    assert settings.country == .Some("ID")
+    let fixed = EventSettings { named: settings.named.clone(), ..EventSettings.in_country("JP") }
+    fixed.locate(1.29, 103.85)
+    assert fixed.country == .Some("JP")
+}
+
+test "the lunar new year's eve sparkles past the tables too" {
+    assert on_in("2029-02-12T21:00", "ID").since_lunar_new_year_eve() == .Some(hours(3))
+}
+
+test "a status line turns by the minute" {
+    let indonesia = EventSettings.in_country("ID")
+    let start = when("2027-12-25T19:00")
+    let .Some(first) = resolve(start, indonesia).greeting_turning_every(60) else { assert false; return }
+    let .Some(second) = resolve(start.plus(minutes(1)), indonesia).greeting_turning_every(60) else { assert false; return }
+    assert first.def.id != second.def.id
+}
+
+test "Christmas lights follow each country's season" {
+    for (country, text, lit) in [
+        ("US", "2026-12-02T20:00", false),
+        ("US", "2026-12-26T20:00", true),
+        ("US", "2027-01-03T20:00", false),
+        ("PH", "2026-12-02T20:00", true),
+        ("PH", "2027-01-06T20:00", true),
+        ("PH", "2027-01-07T20:00", false),
+        ("EG", "2027-01-06T20:00", true),
+        ("EG", "2027-01-08T20:00", false),
+        ("RU", "2027-01-07T12:00", true),
+        ("TR", "2026-12-31T22:00", true),
+        ("TR", "2027-01-01T12:00", false),
+        ("ET", "2026-12-24T20:00", false),
+    ] {
+        assert on_in(text, country).has(.ChristmasLights) == lit
+    }
+    let anywhere = resolve(when("2026-12-20T20:00"), EventSettings.new())
+    assert !anywhere.contains(CHRISTMAS_SEASON)
+    assert anywhere.contains(CHRISTMAS_LIGHTS)
+}
+
+test "ids are known and unique" {
+    let days = bundled_days()
+    let ids = days.map({ def => def.id.clone() })
+    ids.sort()
+    ids.dedup()
+    assert ids.len() == days.len()
+    assert home_days().len() == 24
+    for def in days {
+        match def.country() {
+            .None => assert !def.id.contains(":")
+            .Some(code) => assert country_name(std.text.ascii_upper_str(code)) is .Some(_)
+        }
+    }
+    assert !ids.contains("easter")
+    assert bundled("id:nyepi").country() == .Some("id")
+}
+
+test "observances can be switched off without touching days off" {
+    for (observances, text, expected) in [
+        (false, "2027-02-02T10:00", ""),
+        (false, "2027-07-04T10:00", "us:independence_day"),
+        (true, "2027-02-02T10:00", "us:groundhog_day"),
+    ] {
+        let (settings, _) = EventSettings.from_config(weathrz.config.EventsConfig { observances, country: "US" })
+        settings.locate(40.7, -74.0)
+        assert greeting_id(resolve(when(text), settings)) == expected
+    }
+}
+
+test "an observance on a day off does not share the greeting" {
+    let (egypt, _) = EventSettings.from_config(weathrz.config.EventsConfig { country: "EG" })
+    egypt.locate(30.04, 31.24)
+    let active = resolve(when("2026-03-21T10:00"), egypt)
+    assert active.contains("eg:mothers_day")
+    assert greeted(active).contains("eg:eid_al_fitr")
+    assert !greeted(active).contains("eg:mothers_day")
+    let us = on_in("2026-05-25T09:00", "US")
+    assert us.has(.HalfMast)
+    assert greeted(us) == ["us:memorial_day"]
+}
+
+test "unknown ids to disable warn and are ignored" {
+    let (settings, warnings) = EventSettings.from_config(weathrz.config.EventsConfig {
+        disable: ["haloween", " halloween ", "halloween", "id:imlek"],
+        country: "jp",
+        warnings: ["earlier"],
+    })
+    assert settings.disabled == [HALLOWEEN, IMLEK]
+    assert settings.enabled
+    assert settings.country_setting == .Fixed("JP")
+    assert warnings == [
+        "earlier",
+        "events.disable: unknown event 'haloween' ignored (weathrz --list-events shows the ids)",
+    ]
+    let (elsewhere, doubts) = EventSettings.from_config(weathrz.config.EventsConfig { country: "Narnia" })
+    assert elsewhere.country_setting is .Auto
+    assert doubts[0].starts_with("events.country = \"Narnia\" is not known")
+}
+
+test "Easter is on the days the church tables give" {
+    for text in ["2008-03-23", "2024-03-31", "2025-04-20", "2026-04-05", "2027-03-28", "2038-04-25", "2285-03-22"] {
+        let day = when(text).date()
+        assert easter(day.year) == .Some(day)
+    }
+}
+
+test "every Indonesian public holiday falls inside its window" {
+    let settings = EventSettings.in_country("ID")
+    for (text, id) in [
+        ("2026-01-16T12:00", ISRA_MIKRAJ),
+        ("2026-02-17T12:00", IMLEK),
+        ("2026-03-19T12:00", NYEPI),
+        ("2026-03-21T12:00", IDULFITRI),
+        ("2026-03-22T12:00", IDULFITRI),
+        ("2026-03-24T23:59", IDULFITRI),
+        ("2026-04-03T12:00", JUMAT_AGUNG),
+        ("2026-04-05T12:00", PASKAH),
+        ("2026-05-14T12:00", KENAIKAN),
+        ("2026-05-27T12:00", IDULADHA),
+        ("2026-05-31T12:00", WAISAK),
+        ("2026-06-16T12:00", MUHARAM),
+        ("2026-08-25T12:00", MAULID),
+        ("2027-01-05T12:00", ISRA_MIKRAJ),
+        ("2027-02-05T21:00", IMLEK),
+        ("2027-02-06T12:00", IMLEK),
+        ("2027-03-08T12:00", NYEPI),
+        ("2027-03-10T12:00", IDULFITRI),
+        ("2027-03-11T12:00", IDULFITRI),
+        ("2027-03-15T23:59", IDULFITRI),
+        ("2027-03-26T12:00", JUMAT_AGUNG),
+        ("2027-03-28T12:00", PASKAH),
+        ("2027-05-06T12:00", KENAIKAN),
+        ("2027-05-17T12:00", IDULADHA),
+        ("2027-05-18T12:00", IDULADHA),
+        ("2027-05-20T12:00", WAISAK),
+        ("2027-06-06T12:00", MUHARAM),
+        ("2027-08-15T12:00", MAULID),
+        ("2027-12-26T12:00", ISRA_MIKRAJ),
+    ] {
+        assert resolve(when(text), settings).contains(id)
+    }
+    for (text, id) in [
+        ("2027-03-16T00:00", IDULFITRI),
+        ("2027-03-09T17:59", IDULFITRI),
+        ("2027-03-09T06:00", NYEPI),
+        ("2027-02-21T00:00", IMLEK),
+        ("2027-03-27T00:00", JUMAT_AGUNG),
+        ("2027-05-21T06:00", WAISAK),
+    ] {
+        assert !resolve(when(text), settings).contains(id)
+    }
+}
+
+test "the Indonesian tables are in order and end together" {
+    for def in home_days() {
+        let rows = rows_of(def)
+        for i in 0..rows.len() {
+            assert rows[i].start < rows[i].end
+            if i > 0 { assert rows[i - 1].end <= rows[i].start }
+        }
+        if !rows.is_empty() { assert rows[rows.len() - 1].end.year() == LAST_YEAR }
+    }
+}
+
+test "the Indonesian tables agree with each other" {
+    for row in rows_of(bundled(IMLEK)) { assert row.era.to_i32() == row.start.plus(hours(EVE_HOURS)).year() + 551 }
+    for row in rows_of(bundled(NYEPI)) { assert row.era.to_i32() == row.start.year() - 78 }
+    for row in rows_of(bundled(WAISAK)) { assert row.era.to_i32() == row.start.year() + 544 }
+    let fitri = rows_of(bundled(IDULFITRI))
+    let mudik = rows_of(bundled(MUDIK))
+    let ramadan = rows_of(bundled(RAMADAN))
+    for i in 0..fitri.len() {
+        assert mudik[i].end == fitri[i].start && ramadan[i].end == fitri[i].start
+        assert mudik[i].start == fitri[i].start.plus(hours(EVE_HOURS) - 7 * weathrz.time.DAY)
+        assert mudik[i].era == fitri[i].era && ramadan[i].era == fitri[i].era
+        assert mudik[i].tentative == fitri[i].tentative
+    }
+    for id in [IDULFITRI, IDULADHA, ISRA_MIKRAJ, MUHARAM, RAMADAN] {
+        for row in rows_of(bundled(id)) { assert row.start.hour() == 18 }
+    }
+}
+
+test "greetings follow the phase of each holiday" {
+    for (text, expected) in [
+        ("2027-03-09T21:00", "Takbiran Night"),
+        ("2027-03-10T08:00", "Happy Eid al-Fitr 1448 AH"),
+        ("2027-05-16T20:00", "Takbiran Night"),
+        ("2027-05-17T08:00", "Happy Eid al-Adha 1448 AH"),
+        ("2027-02-05T23:00", "Chinese New Year's Eve"),
+        ("2027-02-06T10:00", "Happy Chinese New Year 2578 · Year of the Goat"),
+        ("2027-02-20T12:00", "Happy Cap Go Meh"),
+        ("2027-02-10T12:00", "Ramadan Mubarak"),
+        ("2027-02-15T12:00", ""),
+        ("2027-03-08T21:00", "Day of Silence · Saka New Year 1949"),
+        ("2027-05-20T21:00", "Happy Vesak 2571 BE"),
+        ("2027-06-05T21:00", "Happy Islamic New Year 1449 AH"),
+        ("2027-03-26T10:00", "Good Friday"),
+        ("2027-03-28T10:00", "Happy Easter"),
+        ("2027-05-06T10:00", "Ascension Day"),
+        ("2027-08-15T10:00", "Mawlid of the Prophet"),
+        ("2027-03-05T10:00", ""),
+    ] {
+        assert greeting_words(on_in(text, "ID")) == expected
+    }
+}
+
+test "the quieter or rarer day wins the greeting" {
+    for (text, expected) in [
+        ("2027-02-08T20:00", IMLEK),
+        ("2027-02-09T12:00", RAMADAN),
+        ("2027-03-08T12:00", NYEPI),
+        ("2027-12-26T12:00", ISRA_MIKRAJ),
+        ("2027-12-25T12:00", CHRISTMAS),
+    ] {
+        assert greeted(on_in(text, "ID"))[0] == expected
+    }
+    let nyepi = on_in("2027-03-08T12:00", "ID")
+    assert nyepi.calm()
+    assert nyepi.contains(MUDIK) && nyepi.contains(RAMADAN)
+    assert !on_in("2027-03-09T06:00", "ID").calm()
+}
+
+test "long greetings have a short form and the countdown keeps its clock" {
+    for (id, text, expected) in [
+        (NYEPI, "2027-03-08T10:00", "Day of Silence"),
+        (IMLEK, "2027-02-06T10:00", "Happy Chinese New Year 2578"),
+        (IDULFITRI, "2027-03-09T21:00", ""),
+        (NEW_YEAR, "2026-12-31T23:12", ""),
+        (WAISAK, "2027-05-20T10:00", ""),
+    ] {
+        let words = says(id, text, .Some("ID"))
+        assert !words.is_empty()
+        assert (short_greeting(bundled(id), words) ?? "") == expected
+    }
+}
+
+test "the lunar new year's eve follows each country's calendar" {
+    // Korea is a day after China in 2027.
+    for (country, text) in [("CN", "2027-02-05T20:00"), ("KR", "2027-02-06T20:00"), ("ID", "2027-02-05T20:00")] {
+        assert on_in(text, country).since_lunar_new_year_eve() == .Some(hours(2))
+    }
+    assert on_in("2027-02-05T20:00", "KR").since_lunar_new_year_eve() is .None
+}
+
+test "greetings around the world carry their years" {
+    for (id, text, expected) in [
+        ("in:independence_day", "2026-08-15T10:00", "Happy 80th Independence Day, India"),
+        ("us:independence_day", "2026-07-04T10:00", "Happy Fourth of July · America's 250th birthday"),
+        ("sg:national_day", "2026-08-09T10:00", "Happy 61st National Day, Singapore"),
+        ("tr:eid_al_fitr", "2027-03-10T10:00", "Happy Eid al-Fitr 1448 AH"),
+        ("vn:tet", "2027-02-07T10:00", "Happy Lunar New Year · Year of the Goat"),
+        ("vn:tet", "2035-02-08T10:00", "Happy Lunar New Year · Year of the Cat"),
+        ("kr:seollal", "2035-02-08T10:00", "Happy Lunar New Year · Year of the Rabbit"),
+    ] {
+        assert says(id, text, bundled(id).country()) == expected
+    }
+    assert reckoned_all(bundled("my:eid_al_fitr"))[0].era == 1450
+}
+
+test "years since are plain or ordinal, and other braces stay" {
+    assert with_years("{since 1960} {nth since 1945} {nth since 2004} {nth since 2013}", 2026) == "66 81st 22nd 13th"
+    assert with_years("{who} {since then} {since 2000", 2026) == "{who} {since then} {since 2000"
+    assert ordinal(3) == "3rd" && ordinal(112) == "112th" && ordinal(121) == "121st"
+}
+
+test "every researched date falls inside its window" {
+    let days = bundled_days()
+    for (id, dates) in WORLD_DATES {
+        let .Some(i) = days.find_index({ def => def.id == id }) else { assert false; return }
+        let rows = dates.split(" ")
+        for text in rows {
+            let morning = when("${text}T11:00")
+            let .Some(at) = next_occurrence(days[i], morning) else { assert false; return }
+            assert at.start <= morning
+            for step in [-1i64, 1] {
+                let neighbour = morning.plus(step * weathrz.time.DAY)
+                if rows.contains(std.time.format_date(neighbour.date())) { continue }
+                let .Some(next) = next_occurrence(days[i], neighbour) else { continue }
+                assert next.start > neighbour
+            }
+        }
+    }
+}
+
+test "each country's researched dates resolve in that country only" {
+    for (code, _) in COUNTRIES {
+        let settings = EventSettings.in_country(code)
+        let elsewhere = EventSettings.in_country(if code == "JP" { "BR" } else { "JP" })
+        for (id, dates) in WORLD_DATES {
+            if !id.starts_with("${std.text.ascii_lower_str(code)}:") { continue }
+            for text in dates.split(" ") {
+                let morning = when("${text}T11:00")
+                assert resolve(morning, settings).contains(id)
+                assert !resolve(morning, elsewhere).contains(id)
+            }
+        }
+    }
+}
+
+test "the lunar new year's eve is the same night everywhere" {
+    for text in ["2026-02-16T21:00", "2027-02-05T21:00"] {
+        for code in ["ID", "CN", "MY"] {
+            let active = on_in(text, code)
+            assert active.has(.LunarNewYear)
+            assert active.since_lunar_new_year_eve() == .Some(hours(3))
+        }
+    }
+    let early = on_in("2026-02-15T21:00", "CN")
+    assert early.has(.LunarNewYear)
+    assert early.since_lunar_new_year_eve() is .None
+    assert on_in("2027-02-05T21:00", "JP").since_lunar_new_year_eve() is .None
+}
+
+test "bare names find Indonesia's days and pick the country" {
+    for (name, code, expected) in [
+        ("nyepi", "ID", NYEPI),
+        ("halloween", "JP", HALLOWEEN),
+        ("eid_al_fitr", "PK", "pk:eid_al_fitr"),
+        ("in:diwali", "ID", "in:diwali"),
+    ] {
+        assert id_found(EventSettings.in_country(code).find(name)) == expected
+    }
+    assert id_found(EventSettings.new().find("idulfitri")) == IDULFITRI
+    let ambiguous = failure(EventSettings.in_country("ID").find("eid_al_fitr"))
+    assert ambiguous.contains("several countries") && ambiguous.contains("ng:eid_al_fitr")
+    assert failure(EventSettings.new().find("easter")).contains("unknown event 'easter'")
+    let (settings, warnings) = EventSettings.from_config(weathrz.config.EventsConfig { disable: ["mudik", "imlek", "boxing_day"] })
+    assert warnings.is_empty()
+    for id in [MUDIK, IMLEK, "gb:boxing_day", "ng:boxing_day"] { assert !settings.allows(id) }
+    assert settings.allows(NYEPI)
+}
+
+test "a country's own days outrank the yearly ones but not the countdown" {
+    for (text, code, expected) in [
+        ("2026-12-26T12:00", "GB", "gb:boxing_day"),
+        ("2026-12-25T12:00", "PK", "pk:quaid_e_azam_day"),
+        ("2026-12-31T23:30", "RU", NEW_YEAR),
+        ("2027-01-06T21:00", "RU", "ru:orthodox_christmas"),
+        ("2027-01-07T21:00", "RU", "ru:orthodox_christmas"),
+        ("2026-05-01T12:00", "BD", "bd:vesak"),
+        ("2026-12-24T21:00", "US", CHRISTMAS),
+        ("2027-12-26T12:00", "ID", ISRA_MIKRAJ),
+    ] {
+        assert greeted(on_in(text, code))[0] == expected
+    }
+}
+
+test "Russia and Ethiopia keep their own Christmas and New Year" {
+    let eve = "2026-12-24T21:00"
+    let midnight = "2026-12-31T23:30"
+    assert !on_in(eve, "ET").has(.ChristmasLights) && !on_in(eve, "ET").has(.Christmas)
+    assert !on_in(midnight, "ET").has(.NewYear)
+    assert on_in(eve, "RU").has(.ChristmasLights) && !on_in(eve, "RU").has(.Christmas)
+    assert on_in(midnight, "RU").has(.NewYear)
+    assert on_in(eve, "US").has(.Christmas)
+    assert resolve(when(eve), EventSettings.new()).has(.Christmas)
+}
+
+test "every country's day greets at its showcase unless a shorter one shares it" {
+    for (code, _) in COUNTRIES {
+        let settings = EventSettings.in_country(code)
+        for def in settings.catalogue {
+            if def.country() is .None || !def.belongs_to(settings.country) || def.greeting.is_empty() { continue }
+            for from in ["2025-12-31T00:00", "2026-12-31T00:00"] {
+                let .Some(showcase) = showcase_after(def, when(from)) else { continue }
+                let active = resolve(showcase, settings)
+                assert active.contains(def.id)
+                let greetings = active.greetings()
+                assert !greetings.is_empty()
+                let winner = greetings[0].def.clone()
+                assert winner.id == def.id
+                    || winner.id == NEW_YEAR
+                    || (def.observance && !winner.observance)
+                    || (winner.country() == def.country() && length_at(winner, showcase) <= length_at(def, showcase))
+            }
+        }
+    }
+}
+
+test "day rules land on the right dates" {
+    let rules: [(DayRule, i32, str); 17] = [
+        (.Fixed { month: 7, day: 4 }, 2026, "2026-07-04"),
+        (.Nth { month: 11, weekday: .Thu, n: 4 }, 2026, "2026-11-26"),
+        (.Nth { month: 11, weekday: .Thu, n: 4 }, 2027, "2027-11-25"),
+        (.Nth { month: 1, weekday: .Mon, n: 3 }, 2027, "2027-01-18"),
+        (.Last { month: 5, weekday: .Mon }, 2026, "2026-05-25"),
+        (.Last { month: 5, weekday: .Mon }, 2027, "2027-05-31"),
+        (.Last { month: 12, weekday: .Fri }, 2026, "2026-12-25"),
+        (.Easter(1), 2027, "2027-03-29"),
+        (.Easter(-47), 2027, "2027-02-09"),
+        (.Orthodox(0), 2024, "2024-05-05"),
+        (.Orthodox(0), 2025, "2025-04-20"),
+        (.Orthodox(0), 2026, "2026-04-12"),
+        (.Orthodox(-2), 2027, "2027-04-30"),
+        (.Equinox(.Spring), 2026, "2026-03-20"),
+        (.Equinox(.Autumn), 2026, "2026-09-23"),
+        (.Equinox(.Spring), 2027, "2027-03-21"),
+        (.Equinox(.Autumn), 2028, "2028-09-22"),
+    ]
+    for (rule, year, expected) in rules { assert rule_day(rule, year) == weathrz.time.parse_day(expected) }
+    assert rule_day(.Nth { month: 2, weekday: .Mon, n: 5 }, 2027) is .None
+}
+
+test "a ruled day with an eve starts at six the evening before" {
+    let .Some(at) = ruled_in(.Fixed { month: 9, day: 16 }, 1, true, -3, 2026) else { assert false; return }
+    assert at.start == when("2026-09-15T18:00")
+    assert at.end == when("2026-09-17T00:00")
+    assert at.showcase == when("2026-09-15T21:00")
+}
+
+test "only the located country's days resolve" {
+    let nyepi = "2027-03-08T12:00"
+    assert on_in(nyepi, "ID").contains(NYEPI)
+    assert !resolve(when(nyepi), EventSettings.new()).contains(NYEPI)
+    assert !on_in(nyepi, "JP").contains(NYEPI)
+    assert resolve(when("2026-10-31T21:00"), EventSettings.new()).contains(HALLOWEEN)
+    assert on_in("2026-10-31T21:00", "JP").contains(HALLOWEEN)
+    let fitri = on_in("2027-03-10T08:00", "ID")
+    assert fitri.has(.Ketupat) && fitri.has(.Takbiran) && !fitri.has(.Calm)
+    assert fitri.country == .Some("ID")
+}
+
+test "Christmas and New Year are in English everywhere" {
+    let countries: [Option<str>; 8] = [.Some("ID"), .Some("US"), .Some("GB"), .Some("BR"), .Some("CN"), .Some("RU"), .Some("ET"), .None]
+    for country in countries {
+        let merry = if country == .Some("RU") || country == .Some("ET") { "" } else { "Merry Christmas" }
+        assert says(CHRISTMAS, "2026-12-24T21:00", country) == merry
+        assert says(NEW_YEAR, "2026-12-31T23:12", country) == "2027 in 00:48"
+        assert says(NEW_YEAR, "2027-01-01T10:00", country) == "Happy New Year 2027"
+    }
+}
+
+test "the time since the start counts from the current window" {
+    let eve = on_in("2027-03-09T21:30", "ID")
+    assert eve.since_start(IDULFITRI) == .Some(hours(3) + minutes(30))
+    assert eve.since_start_of(.Takbiran) == .Some(hours(3) + minutes(30))
+    assert eve.since_start(IMLEK) is .None
+}
+
+test "advancing frame by frame gives what resolving afresh gives" {
+    let settings = in_jakarta()
+    for (from, days) in [("2026-02-14T00:00", 40i64), ("2027-02-03T07:13", 45), ("2026-12-14T00:00", 26)] {
+        let active = resolve(when(from), settings)
+        let now = active.now
+        let end = now.plus(days * weathrz.time.DAY)
+        while now < end {
+            now = now.plus(minutes(7) + 1234)
+            active.advance(now, settings)
+            let fresh = resolve(now, settings)
+            assert active.now == now && active.since_lunar_new_year_eve() == fresh.since_lunar_new_year_eve()
+            assert active.events.len() == fresh.events.len()
+            for i in 0..fresh.events.len() {
+                assert active.events[i].def.id == fresh.events[i].def.id && active.events[i].at == fresh.events[i].at
+            }
+        }
+    }
+}

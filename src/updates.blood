@@ -1,0 +1,89 @@
+/// Keeps the weather and the air quality fresh in the background.
+///
+/// Each worker fetches for the last thing it was asked, again and again at its own pace. A new
+/// request cancels whatever is under way, so a hung server never holds up a change of place.
+namespace weathrz.updates
+
+const REFRESH_SECS: u64 = 300
+const FIRST_RETRY_SECS: u64 = 15
+const AIR_REFRESH_SECS: u64 = 3600
+const AIR_RETRY_SECS: u64 = 120
+const NANOS: u64 = 1_000_000_000
+
+/// What to fetch. `turn` comes back with the answer, so late answers to old requests can be told apart.
+@derive(Copy, Eq)
+pub struct Ask {
+    pub turn: u64
+    pub location: weathrz.weather.WeatherLocation
+    /// Skip the saved reading once.
+    pub fresh: bool = false
+}
+
+pub enum Reading {
+    Weather { data: weathrz.weather.WeatherData }
+    Air { quality: weathrz.weather.AirQuality }
+    WeatherFailed { why: weathrz.error.WeatherError }
+    AirFailed
+}
+
+pub fn Reading.is_failure(r: Reading) -> bool { r is .WeatherFailed { .. } | .AirFailed }
+
+@derive(Copy, Eq)
+pub enum Kind { Weather, Air }
+
+/// Where readings come from. A fetch must stop soon after its task is cancelled.
+pub shareable service Feed {
+    fn fetch(kind: Kind, ask: Ask) -> Reading
+    /// Seconds to rest after this many failures in a row.
+    fn wait(kind: Kind, failures: u32) -> u64
+}
+
+pub struct Answer { pub turn: u64, pub reading: Reading }
+
+/// Seconds until the next fetch after this many failures in a row.
+pub fn next_wait(failures: u32) -> u64 {
+    if failures == 0 { return REFRESH_SECS }
+    std.num.min(FIRST_RETRY_SECS << std.num.min(failures - 1, 8).to_u64(), REFRESH_SECS)
+}
+
+pub fn air_wait(failures: u32) -> u64 { if failures == 0 { AIR_REFRESH_SECS } else { AIR_RETRY_SECS } }
+
+priv enum Next { Got { reading: Reading }, Asked { ask: Ask }, Rested, Over }
+
+priv fn asked(asks: std.sync.Channel<Ask>) -> Next {
+    let ask = asks.recv() catch { _ => return .Over }
+    .Asked { ask }
+}
+
+priv fn rest(seconds: u64) -> Next needs { std.tasks.Tasks } {
+    std.tasks.sleep(std.time.seconds(seconds.to_i64())) ?? ()
+    .Rested
+}
+
+/// Answers asks until `asks` closes.
+pub fn keep_fresh(kind: Kind, asks: std.sync.Channel<Ask>, answers: std.sync.Channel<Answer>)
+    needs { std.tasks.Tasks, Feed }
+{
+    let ask = asks.recv() catch { _ => return }
+    let failures: u32 = 0
+    loop {
+        let next = race {
+            Next.Got { reading: Feed.fetch(kind, ask) }
+            asked(asks)
+        }
+        if next is .Got { reading } {
+            failures = if reading.is_failure() { failures.saturating_add(1) } else { 0 }
+            ask.fresh = false
+            if answers.try_send(Answer { turn: ask.turn, reading: reading.clone() }) is .Err(.Closed { .. }) { return }
+            next = race {
+                rest(Feed.wait(kind, failures))
+                asked(asks)
+            }
+        }
+        match next {
+            .Asked { ask: newer } => { ask = newer; failures = 0 }
+            .Over => return
+            _ => {}
+        }
+    }
+}

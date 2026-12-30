@@ -1,0 +1,62 @@
+/// Smoke that curls out of the chimney.
+namespace weathrz.animation
+
+const MOST_PUFFS: u64 = 200
+const PUFF_WAIT_FRAMES: u32 = 12
+const PUFF_RISE: f32 = 0.1
+
+@derive(Copy)
+struct SmokePuff { x: f32, y: f32, age: u32, max_age: u32, drift: f32 }
+
+pub struct ChimneySmoke {
+    priv puffs: Vec<SmokePuff>
+    priv since_puff: u32
+}
+
+pub fn ChimneySmoke.new() -> ChimneySmoke { ChimneySmoke { puffs: [], since_puff: 0 } }
+
+priv fn new_puff(chimney: weathrz.scene.Point, mut rng: weathrz.rng.Rng) -> SmokePuff {
+    let drift = (rng.unit() - 0.5) * 0.08
+    let max_age = 45 + rng.next_u32() % 16
+    let x = chimney.x.to_f32() + (rng.unit() - 0.5) * 1.6
+    SmokePuff { x, y: chimney.y.to_f32(), age: 0, max_age, drift }
+}
+
+/// Which shade a puff has after this share of its life.
+priv fn smoke_shade(life: f32) -> u64 { if life < 0.3 { 0 } else if life < 0.6 { 1 } else { 2 } }
+
+priv fn puff_shape(age: u32) -> u32 { if age <= 6 { 'o' } else if age <= 14 { '.' } else if age <= 25 { '~' } else { '·' } }
+
+pub impl System for ChimneySmoke {
+    fn id(s: Self) -> str { "chimney_smoke" }
+
+    fn layer(s: Self) -> RenderLayer { .PostScene }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool {
+        !ctx.conditions.is_raining && !ctx.conditions.is_thunderstorm && ctx.chimney is .Some(_)
+    }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {
+        let .Some(chimney) = ctx.chimney else { return }
+        for puff in mut s.puffs {
+            puff.age += 1
+            puff.y -= PUFF_RISE
+            puff.x += puff.drift
+        }
+        s.puffs.retain { p => p.age < p.max_age && p.y >= 0.0 }
+        s.since_puff += 1
+        if s.since_puff >= PUFF_WAIT_FRAMES && s.puffs.len() < MOST_PUFFS {
+            s.since_puff = 0
+            s.puffs.push(new_puff(chimney, mut rng))
+        }
+    }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        if ctx.chimney is .None { return }
+        for puff in s.puffs {
+            let .Some((x, y)) = cell_under(puff.x, puff.y) else { continue }
+            let shade = smoke_shade(puff.age.to_f32() / puff.max_age.to_f32())
+            r.render_char_on_open_sky(x, y, puff_shape(puff.age), ctx.colors.smoke[shade])
+        }
+    }
+}

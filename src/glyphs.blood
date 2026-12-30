@@ -1,0 +1,30 @@
+/// Which characters the weather is drawn with.
+namespace weathrz.glyphs
+
+@derive(Copy, Eq, Show)
+pub enum Glyphs { Ascii, Unicode, Fine }
+
+@derive(Copy, Eq, Show)
+pub enum Element { Rain, Snow, Star, Fog, Cloth }
+
+/// The drawn form of an ASCII stroke.
+pub fn swap(glyphs: Glyphs, element: Element, ch: u32) -> u32 {
+    if glyphs is .Ascii { return ch }
+    match element {
+        .Rain => match ch { '|' => '│', ':' => '╎', '/' => '╱', '\\' => '╲', '.' => '╷', _ => ch }
+        .Snow => match ch { '.' => '·', '*' => '❄', _ => ch }
+        .Star => match ch { '.' => '·', '*' => '✦', '+' => '✧', _ => ch }
+        .Fog => match ch { '.' | ',' => '·', '-' | '~' => '░', _ => ch }
+        .Cloth => match ch { '=' => '█', '~' => '▓', _ => ch }
+    }
+}
+
+/// The setting a config names, or the warning to show.
+pub fn parse(text: str) -> Result<Glyphs, str> {
+    match text.trim() {
+        "ascii" => .Ok(.Ascii)
+        "" | "unicode" => .Ok(.Unicode)
+        "fine" => .Ok(.Fine)
+        other => .Err("glyphs = \"$other\" is not valid (use \"unicode\", \"fine\" or \"ascii\"); using \"unicode\"")
+    }
+}

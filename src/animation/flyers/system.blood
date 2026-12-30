@@ -1,0 +1,409 @@
+/// One flyer at a time crosses the sky: aircraft, now and then a character, and the witch or
+/// the sleigh on their own nights.
+namespace weathrz.animation
+
+pub const FLYERS_ID: str = "airplanes"
+const FIRST_FLIGHT_FRAMES: (u32, u32) = (300, 900)
+const PREVIEW_GAP_FRAMES: (u32, u32) = (0, 30)
+const CALM_WIND_KMH: f32 = 20.0
+const POSE_TICKS: u32 = 9
+/// Flyers this tall only take off in a sky with room for them.
+const BIG_FLYER_ROWS: u64 = 8
+const BIG_FLYER_BAND: u16 = 14
+const BIG_FLYER_WIDTH: u16 = 140
+/// Rows between the roof and the lowest flyer, so that none passes behind the treetops.
+const ABOVE_THE_CROWNS: u16 = weathrz.scene.TALLEST_TREE_ROWS - weathrz.scene.HOUSE_HEIGHT + 2
+/// These pass behind the clouds.
+const HIGH_FLYERS: [str; 6] = ["plane", "tiny-plane", "mini-plane", "trijet", "airliner", "fighter"]
+const GAS_BAGS: [str; 3] = ["blimp", "balloon", "airship"]
+const BANNER_CHARS: u64 = 24
+
+const ENVELOPE: weathrz.render.Rgb = weathrz.render.Rgb { r: 196, g: 204, b: 222 }
+const ENVELOPE_INK: weathrz.render.Color = weathrz.render.Color.Rgb { r: 232, g: 236, b: 248 }
+const ENVELOPE_STRIPE: weathrz.render.Color = weathrz.render.Color.Rgb { r: 150, g: 52, b: 74 }
+const DAY_ENVELOPE: f32 = 0.4
+const NIGHT_ENVELOPE: f32 = 0.25
+const DARK_SKY: f32 = 40.0
+const INK_BLACK: weathrz.render.Rgb = weathrz.render.Rgb { r: 0, g: 0, b: 0 }
+const ACCENT_SPREAD: u8 = 60
+const ACCENT_SHADE: f32 = 0.45
+
+/// What decides who may take off now, and where.
+@derive(Copy)
+struct SkyNow {
+    width: u16
+    height: u16
+    band: SkyBand
+    roofline: u16
+    is_day: bool
+    halloween: bool = false
+    christmas_eve: bool = false
+    /// Whether the real moon is known, and its top row while it is up.
+    real_moon: bool = false
+    moon_at: Option<u16> = Option<u16>.None
+}
+
+/// A cell of the gas bag, painted over the drawing.
+@derive(Copy)
+struct BagCell { dx: u16, dy: u16, ch: u32, stripe: bool }
+
+struct FlyerPose {
+    cells: Vec<ArtCell>
+    /// The blanks inside the outline, as `(column, row)`.
+    blanks: Vec<(u16, u16)>
+    bag: Vec<BagCell>
+}
+
+struct Flight {
+    /// Its place in the list of models.
+    model: u64
+    poses: Vec<FlyerPose>
+    width: f32
+    x: f32
+    top: u16
+    step: f32
+    tick: u32 = 0
+}
+
+pub struct Flyers {
+    priv models: Vec<FlyerModel>
+    priv settings: FlyerSettings
+    priv aircraft: ShuffleBag
+    priv characters: ShuffleBag
+    priv specials: Specials
+    priv flight: Option<Flight>
+    priv frames_until_flight: Option<u32>
+    priv wind_kmh: f32
+    priv moon_phase: f64
+}
+
+pub fn Flyers.new(move settings: FlyerSettings) -> Flyers {
+    Flyers {
+        models: flyer_models(), specials: Specials.new(settings.specials), settings: move settings,
+        aircraft: ShuffleBag.new(), characters: ShuffleBag.new(),
+        flight: .None, frames_until_flight: .None, wind_kmh: 0.0, moon_phase: 0.5,
+    }
+}
+
+/// Dry and clear enough for anything to be up there.
+pub fn is_flying_weather(sky: weathrz.weather.WeatherConditions) -> bool {
+    !sky.is_raining && !sky.is_thunderstorm && !sky.is_snowing && !sky.is_foggy
+}
+
+/// Whether a flyer with these hours may be out. The special nights are not decided here.
+pub fn FlyerHours.allow(h: FlyerHours, is_day: bool, wind_kmh: f32, moon_up: bool) -> bool {
+    match h {
+        .Any => true
+        .CalmDay => is_day && wind_kmh < CALM_WIND_KMH
+        .Day => is_day
+        .Night => !is_day
+        .MoonNight => !is_day && moon_up
+        .HalloweenNight | .ChristmasEveNight => false
+    }
+}
+
+/// The top row that takes a flyer across the face of the moon, if there is room for it there.
+priv fn moon_row(sky: SkyNow, height: u16) -> Option<u16> {
+    let moon_y = if sky.real_moon { sky.moon_at? } else { moon_anchor(sky.width, sky.height).1 }
+    let top = moon_y + 1
+    if top >= sky.band.top && top + height <= sky.roofline { .Some(top) } else { .None }
+}
+
+/// `* * * * JAKARTA * * * *`; `city` is empty when it is unknown or hidden.
+pub fn banner_text(halloween: bool, configured: Option<str>, city: str) -> str {
+    let wanted = if configured is .Some(own) { own.trim() } else { city.trim() }
+    let text = if halloween {
+        "HAPPY HALLOWEEN"
+    } else if wanted.is_empty() {
+        "WEATHR"
+    } else {
+        std.text.upper(wanted.replace("ß", "SS"))
+    }
+    let chars = weathrz.util.chars(text)
+    chars.truncate(BANNER_CHARS)
+    "* * * * ${weathrz.util.text(chars)} * * * *"
+}
+
+pub fn airplane_color(ch: u32, shades: [weathrz.render.Color; 5]) -> weathrz.render.Color {
+    match ch { 'o' | 'O' => shades[1], '=' => shades[3], _ => shades[4] }
+}
+
+pub fn witch_color(ch: u32, shades: [weathrz.render.Color; 3]) -> weathrz.render.Color {
+    match ch { '<' | '>' => shades[2], '=' => shades[1], _ => shades[0] }
+}
+
+priv fn flyer_color(ink: FlyerInk, cell: ArtCell, colors: weathrz.theme.ElementColors) -> weathrz.render.Color {
+    match ink {
+        .Airplane => airplane_color(cell.ch, colors.airplane)
+        .Witch => witch_color(cell.ch, colors.witch)
+        .Mask => mask_color(cell.letter, colors.palette) ?? colors.palette[0]
+    }
+}
+
+/// A darker shade of a strong colour, to stand out on the sun or the moon.
+priv fn accent_ink(color: weathrz.render.Color) -> Option<weathrz.render.Color> {
+    let c = weathrz.render.rgb(color)?
+    let most = std.num.max(std.num.max(c.r, c.g), c.b)
+    let least = std.num.min(std.num.min(c.r, c.g), c.b)
+    if most - least < ACCENT_SPREAD { return .None }
+    .Some(weathrz.render.mix(c, INK_BLACK, 1.0 - ACCENT_SHADE))
+}
+
+priv fn sky_now(ctx: FrameContext) -> SkyNow {
+    let real_moon = ctx.state.moon_sky is .Some(_)
+    let moon_at: Option<u16> = .None
+    if real_moon {
+        // The phase only matters when the real moon is unknown.
+        if moon_spot(ctx.state.moon_sky, 0.0, false, ctx.size, ctx.horizon_y) is .Some(spot) { moon_at = .Some(spot.y) }
+    }
+    SkyNow {
+        width: ctx.size.width, height: ctx.size.height, roofline: ctx.skyline_y,
+        band: SkyBand.below_hud(weathrz.util.less16(ctx.skyline_y, ABOVE_THE_CROWNS)),
+        is_day: ctx.conditions.sun.is_day,
+        halloween: ctx.events.has(.Halloween),
+        christmas_eve: ctx.events.has(.Christmas) && weathrz.events.is_christmas_eve_night(ctx.events.now),
+        real_moon, moon_at,
+    }
+}
+
+priv fn city_shown(state: weathrz.app_state.AppState) -> str {
+    if !state.hide_location && state.city_name is .Some(city) { city.clone() } else { "" }
+}
+
+priv fn bag_cells(grid: Vec<Vec<u32>>, solid: Vec<Vec<bool>>) -> Vec<BagCell> {
+    let envelope = find_envelope(grid, solid)
+    let out: Vec<BagCell> = []
+    for y in 0..grid.len() {
+        let .Some((first, last)) = envelope.spans[y] else { continue }
+        for x in first..last + 1 {
+            let ch: u32 = if x < grid[y].len() { grid[y][x] } else { ' ' }
+            out.push(BagCell { dx: x.to_u16(), dy: y.to_u16(), ch, stripe: envelope.stripe == .Some(y) })
+        }
+    }
+    out
+}
+
+priv fn read_pose(rows: Vec<str>, mask: [str], is_gas_bag: bool) -> FlyerPose {
+    let grid = rows.map { row => weathrz.util.chars(row) }
+    let solid = solid_cells(rows)
+    let blanks: Vec<(u16, u16)> = []
+    for y in 0..solid.len() {
+        for x in 0..solid[y].len() {
+            if solid[y][x] && (x >= grid[y].len() || grid[y][x] == ' ') { blanks.push((x.to_u16(), y.to_u16())) }
+        }
+    }
+    FlyerPose { cells: art_cells(rows, mask), blanks, bag: if is_gas_bag { bag_cells(grid, solid) } else { [] } }
+}
+
+/// The poses of a look, with the banner's text written in.
+priv fn read_poses(look: Drawing, banner: str, is_gas_bag: bool) -> Vec<FlyerPose> {
+    let poses: Vec<FlyerPose> = []
+    for i in 0..look.frames.len() {
+        let rows = look.frames[i].map { row => row.replace("{text}", banner) }
+        let mask: Vec<str> = if i < look.masks.len() { look.masks[i].clone() } else { [] }
+        poses.push(read_pose(rows, mask, is_gas_bag))
+    }
+    poses
+}
+
+priv fn poses_width(poses: Vec<FlyerPose>) -> f32 {
+    let widest: u16 = 0
+    for pose in poses { for cell in pose.cells { widest = std.num.max(widest, cell.dx + 1) } }
+    widest.to_f32()
+}
+
+fn Flight.pose(f: Flight) -> u64 { (f.tick / POSE_TICKS).to_u64() % f.poses.len() }
+
+/// Where a column of the drawing is on the pane, while it is on it.
+fn Flight.column(f: Flight, dx: u16, pane_width: u16) -> Option<u16> {
+    let x = f.x.floor().to_i32() + dx.to_i32()
+    if x >= 0 && x < pane_width.to_i32() { .Some(x.to_u16()) } else { .None }
+}
+
+priv fn Flight.is_gone(f: Flight, pane_width: u16) -> bool {
+    if f.step > 0.0 { f.x >= pane_width.to_f32() } else { f.x + f.width <= 0.0 }
+}
+
+/// Moves the flight on by a frame, or counts down to the next one and picks who flies.
+priv fn advance(mut s: Flyers, sky: SkyNow, city: str, mut rng: weathrz.rng.Rng) {
+    if std.mem.replace(mut s.flight, .None) is .Some(flight) {
+        flight.x += flight.step
+        flight.tick += 1
+        if flight.is_gone(sky.width) {
+            s.frames_until_flight = .Some(draw_gap(s.settings, mut rng))
+        } else {
+            s.flight = .Some(move flight)
+        }
+        return
+    }
+    let wait = s.frames_until_flight ?? draw_first_wait(s.settings, mut rng)
+    if wait > 0 {
+        s.frames_until_flight = .Some(wait - 1)
+        return
+    }
+    if pick_flyer(mut s, sky, mut rng) is .Some(index) {
+        s.flight = .Some(launch(s, index, sky, city, mut rng))
+    } else {
+        s.frames_until_flight = .Some(draw_gap(s.settings, mut rng))
+    }
+}
+
+priv fn draw_gap(settings: FlyerSettings, mut rng: weathrz.rng.Rng) -> u32 {
+    let (low, high) = if settings.preview is .Some(_) { PREVIEW_GAP_FRAMES } else { settings.every.frames() }
+    rng.pick_u32(low, high)
+}
+
+priv fn draw_first_wait(settings: FlyerSettings, mut rng: weathrz.rng.Rng) -> u32 {
+    let (low, high) = if settings.preview is .Some(_) { PREVIEW_GAP_FRAMES } else { FIRST_FLIGHT_FRAMES }
+    rng.pick_u32(low, high)
+}
+
+priv fn index_of(models: Vec<FlyerModel>, id: str) -> Option<u64> { models.find_index { model => model.def.id == id } }
+
+priv fn pick_flyer(mut s: Flyers, sky: SkyNow, mut rng: weathrz.rng.Rng) -> Option<u64> {
+    if sky.band.height() == 0 { return .None }
+    if s.settings.preview is .Some(id) { return index_of(s.models, id) }
+    if sky.halloween && !sky.is_day { return index_of(s.models, WITCH_ID) }
+    if sky.christmas_eve && !sky.is_day { return index_of(s.models, SLEIGH_ID) }
+    let moon_up = !s.settings.moon_hidden && if sky.real_moon { sky.moon_at is .Some(_) } else { phase_step(s.moon_phase) != 0 }
+    let ready: Vec<str> = []
+    for model in s.models {
+        if may_fly(model, sky, s.wind_kmh, moon_up) { ready.push(model.def.id.clone()) }
+    }
+    if s.specials.due(mut rng) {
+        if s.characters.next(s.settings.characters, ready, mut rng) is .Some(id) {
+            s.specials.character_flew(mut rng)
+            return index_of(s.models, id)
+        }
+    }
+    let id = s.aircraft.next(s.settings.aircraft, ready, mut rng)?
+    s.specials.aircraft_flew()
+    index_of(s.models, id)
+}
+
+priv fn may_fly(model: FlyerModel, sky: SkyNow, wind_kmh: f32, moon_up: bool) -> bool {
+    let hours = model.def.hours
+    let height = model.height()
+    let has_room = height < BIG_FLYER_ROWS || (sky.band.height() >= BIG_FLYER_BAND && sky.width >= BIG_FLYER_WIDTH)
+    has_room && hours.allow(sky.is_day, wind_kmh, moon_up)
+        && (hours != .MoonNight || moon_row(sky, height.to_u16()) is .Some(_))
+}
+
+/// The top row: on the moon for those who ride past it, else anywhere in the band, high up more often.
+priv fn draw_top(hours: FlyerHours, height: u16, sky: SkyNow, mut rng: weathrz.rng.Rng) -> u16 {
+    if hours == .MoonNight && moon_row(sky, height) is .Some(row) { return row }
+    if height > sky.band.height() { return sky.band.top }
+    let room = sky.band.height() - height
+    let one = rng.pick_u16(0, room)
+    let other = rng.pick_u16(0, room)
+    sky.band.top + std.num.min(one, other)
+}
+
+priv fn launch(s: Flyers, index: u64, sky: SkyNow, city: str, mut rng: weathrz.rng.Rng) -> Flight {
+    let both = !s.models[index].right.is_empty() && !s.models[index].left.is_empty()
+    let rightward = if both { rng.chance(0.5) } else { !s.models[index].right.is_empty() }
+    let looks = if rightward { s.models[index].right.clone() } else { s.models[index].left.clone() }
+    let look = rng.pick(0, looks.len() - 1)
+    let (slowest, fastest) = s.models[index].def.pace.speeds()
+    let speed = rng.span(slowest, fastest)
+    let top = draw_top(s.models[index].def.hours, looks[look].height().to_u16(), sky, mut rng)
+    let banner = banner_text(sky.halloween, s.settings.banner, city)
+    let poses = read_poses(looks[look], banner, weathrz.util.has(GAS_BAGS, s.models[index].def.id))
+    let width = poses_width(poses)
+    Flight {
+        model: index, poses: move poses, width, top,
+        x: if rightward { - width } else { sky.width.to_f32() },
+        step: if rightward { speed } else { - speed },
+    }
+}
+
+/// Keeps weather a column away from the drawing on both sides, and out of its gaps.
+priv fn clear_around(flight: Flight, pose: FlyerPose, mut r: weathrz.render.Renderer, pane_width: u16) {
+    let at: u64 = 0
+    while at < pose.cells.len() {
+        let row = pose.cells[at].dy
+        let left = std.u16.MAX
+        let right: u16 = 0
+        while at < pose.cells.len() && pose.cells[at].dy == row {
+            if flight.column(pose.cells[at].dx, pane_width) is .Some(x) {
+                left = std.num.min(left, x)
+                right = x
+            }
+            at += 1
+        }
+        if left > right { continue }
+        for x in weathrz.util.less16(left, 1)..right + 2 { r.clear_beside(x, flight.top + row) }
+    }
+}
+
+/// `is_high` keeps the clouds, which come later, off the drawing.
+priv fn draw_flyer(flight: Flight, pose: FlyerPose, ink: FlyerInk, is_high: bool, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+    let width = ctx.size.width
+    let hollow = false
+    for blank in pose.blanks {
+        if flight.column(blank.0, width) is .Some(x) {
+            r.clear_to_sky(x, flight.top + blank.1)
+            hollow = true
+        }
+    }
+    if hollow { clear_around(flight, pose, mut r, width) }
+    for cell in pose.cells {
+        let .Some(x) = flight.column(cell.dx, width) else { continue }
+        let y = flight.top + cell.dy
+        let color = flyer_color(ink, cell, ctx.colors)
+        if hollow {
+            r.clear_to_sky(x, y)
+            r.render_char(x, y, cell.ch, color)
+        } else {
+            r.render_char_over_disc_in(x, y, cell.ch, color, accent_ink(color))
+        }
+        if is_high { r.protect(x, y) }
+    }
+    if !is_high { return }
+    for blank in pose.blanks {
+        if flight.column(blank.0, width) is .Some(x) { r.protect(x, flight.top + blank.1) }
+    }
+}
+
+/// Fills the gas bag with a pale shade of the sky behind it, where there is a painted sky.
+priv fn paint_bag(flight: Flight, pose: FlyerPose, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+    let shades = ctx.colors.airplane
+    for cell in pose.bag {
+        let y = flight.top + cell.dy
+        let .Some(x) = flight.column(cell.dx, ctx.size.width) else { continue }
+        let .Some(sky) = weathrz.render.rgb(r.sky_at(y)) else { continue }
+        let light = 0.3 * sky.r.to_f32() + 0.59 * sky.g.to_f32() + 0.11 * sky.b.to_f32()
+        let share = if light < DARK_SKY { NIGHT_ENVELOPE } else { DAY_ENVELOPE }
+        let ground = if cell.stripe { ENVELOPE_STRIPE } else { weathrz.render.mix(sky, ENVELOPE, share) }
+        let ink = match cell.ch { 'o' | 'O' => shades[1], '=' => shades[3], _ => ENVELOPE_INK }
+        r.render_char_on(x, y, cell.ch, ink, ground)
+    }
+}
+
+pub impl System for Flyers {
+    fn id(s: Self) -> str { FLYERS_ID }
+
+    fn layer(s: Self) -> RenderLayer { .Background }
+
+    fn drawn_before(s: Self) -> Option<str> {
+        if s.flight is .Some(flight) && weathrz.util.has(HIGH_FLYERS, s.models[flight.model].def.id) { .Some("clouds") } else { .None }
+    }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool { is_flying_weather(ctx.conditions) }
+
+    fn on_wind(mut s: Self, wind: Wind) { s.wind_kmh = wind.speed_kmh }
+
+    fn on_moon_phase(mut s: Self, phase: f64) { s.moon_phase = phase }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {
+        advance(mut s, sky_now(ctx), city_shown(ctx.state), mut rng)
+    }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        let is_high = s.drawn_before() is .Some(_)
+        let .Some(flight) = s.flight else { return }
+        let pose = flight.pose()
+        draw_flyer(flight, flight.poses[pose], s.models[flight.model].def.ink, is_high, mut r, ctx)
+        paint_bag(flight, flight.poses[pose], mut r, ctx)
+    }
+}

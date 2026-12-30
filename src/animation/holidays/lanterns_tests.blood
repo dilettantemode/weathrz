@@ -1,0 +1,65 @@
+namespace weathrz.animation
+
+priv fn night_stage(condition: weathrz.weather.WeatherCondition, is_day: bool) -> Stage {
+    let stage = Stage.new(110, 32)
+    stage.skyline_y = 15
+    stage.state.weather_conditions = weathrz.weather.WeatherConditions {
+        is_raining: condition.is_raining(), sun: weathrz.weather.CelestialEvents { is_day },
+    }
+    stage
+}
+
+test "the lantern's mask copies it" { assert_holiday_mask_fits(LANTERN, LANTERN_MASK) }
+
+test "lanterns rise over the roof and leave at the top" {
+    let rng = weathrz.rng.Rng.from_seed(5)
+    let sky = Lanterns.new()
+    let band = SkyBand.below_hud(15)
+    let top = std.f32.MAX
+    for _ in 0..3000 {
+        advance_lanterns(mut sky, true, 110, band, 23, mut rng)
+        assert sky.lanterns.len() <= MOST_LANTERNS
+        for lantern in sky.lanterns {
+            assert lantern.y <= 23.0 && lantern.y >= 3.0
+            top = std.num.min(top, lantern.y)
+        }
+    }
+    assert top < 5.0
+    for _ in 0..1500 { advance_lanterns(mut sky, false, 110, band, 23, mut rng) }
+    assert sky.lanterns.is_empty()
+}
+
+test "the wind carries lanterns sideways" {
+    let rng = weathrz.rng.Rng.from_seed(6)
+    let sky = Lanterns.new()
+    sky.on_wind(Wind { speed_kmh: 30.0, direction_deg: 270.0 })
+    sky.lanterns.push(SkyLantern { x: 50.0, y: 20.0, rise: 0.02 })
+    for _ in 0..100 { advance_lanterns(mut sky, false, 110, SkyBand.below_hud(15), 23, mut rng) }
+    assert sky.lanterns[0].x > 60.0
+}
+
+test "only a clear Waisak night launches lanterns" {
+    let sky = Lanterns.new()
+    let night = night_stage(.Clear, false)
+    assert !sky.is_active(night.context())
+    night.events = holidays_on("ID", 2027, 5, 20, 21)
+    assert sky.is_active(night.context())
+    let rain = night_stage(.Rain, false)
+    rain.events = holidays_on("ID", 2027, 5, 20, 21)
+    assert !sky.is_active(rain.context())
+    let day = night_stage(.Clear, true)
+    day.events = holidays_on("ID", 2027, 5, 20, 21)
+    assert !sky.is_active(day.context())
+}
+
+test "tiny panes never launch a lantern" {
+    let rng = weathrz.rng.Rng.from_seed(7)
+    let sky = Lanterns.new()
+    let panes: [(u16, u16, u16); 3] = [(4, 15, 23), (110, 3, 2), (0, 0, 0)]
+    for (width, skyline, launch) in panes {
+        for _ in 0..500 {
+            advance_lanterns(mut sky, true, width, SkyBand.below_hud(skyline), launch, mut rng)
+            assert placed_lanterns(sky, Size { width, height: 8 }).is_empty()
+        }
+    }
+}

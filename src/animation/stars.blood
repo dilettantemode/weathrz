@@ -1,0 +1,124 @@
+/// Twinkling stars, and now and then a shooting one.
+namespace weathrz.animation
+
+/// Rows above the roof that stay free of stars.
+const STARLESS_ROWS: u16 = 3
+const CELLS_PER_STAR: u64 = 80
+const STAR_GAP: i32 = 3
+const STAR_TRIES: u64 = 50
+const TWINKLE_STEP: f32 = 0.05
+const SHOOTING_CHANCE: f32 = 0.005
+const TRAIL_CELLS: u64 = 5
+
+@derive(Copy)
+struct Star { x: u16, y: u16, brightness: f32, phase: f32 }
+
+@derive(Copy)
+struct ShootingStar { x: f32, y: f32, speed_x: f32, speed_y: f32 }
+
+pub struct Stars {
+    priv stars: Vec<Star>
+    priv shooting: Option<ShootingStar>
+    priv size: Size
+}
+
+pub fn Stars.new(width: u16, height: u16, mut rng: weathrz.rng.Rng) -> Stars {
+    let size = Size { width, height }
+    Stars { stars: scatter_stars(size, [], mut rng), shooting: .None, size }
+}
+
+/// Fills the sky up to its share of stars, keeping those of `old` that still fit.
+priv fn scatter_stars(size: Size, old: [Star], mut rng: weathrz.rng.Rng) -> Vec<Star> {
+    if size.width == 0 || size.height == 0 { return [] }
+    let ground = weathrz.scene.ground_y(size.height)
+    let rows = std.num.max(weathrz.util.less16(ground, weathrz.scene.HOUSE_HEIGHT + STARLESS_ROWS), 1)
+    let count = size.width.to_u64() * size.height.to_u64() / CELLS_PER_STAR
+    let stars: Vec<Star> = Vec.with_capacity(count)
+    for star in old {
+        let fits = star.x < size.width && star.y < rows && (star.y >= SKY_TOP || rows <= SKY_TOP)
+        if fits && stars.len() < count { stars.push(star) }
+    }
+    let top = std.num.min(SKY_TOP, rows - 1)
+    while stars.len() < count {
+        let (x, y) = open_spot(stars, size.width, top, rows - top, mut rng)
+        let brightness = rng.unit()
+        stars.push(Star { x, y, brightness, phase: rng.unit() * std.f32.TAU })
+    }
+    stars
+}
+
+/// A random spot away from the other stars, or any spot when the sky is too crowded.
+priv fn open_spot(stars: [Star], width: u16, top: u16, rows: u16, mut rng: weathrz.rng.Rng) -> (u16, u16) {
+    let spot: (u16, u16) = (0, 0)
+    for _ in 0..=STAR_TRIES {
+        let x = rng.next_u16() % width
+        spot = (x, top + rng.next_u16() % rows)
+        if !near_a_star(stars, spot) { break }
+    }
+    spot
+}
+
+priv fn near_a_star(stars: [Star], spot: (u16, u16)) -> bool {
+    for star in stars {
+        let dx = star.x.to_i32() - spot.0.to_i32()
+        let dy = star.y.to_i32() - spot.1.to_i32()
+        if dx * dx + dy * dy < STAR_GAP * STAR_GAP { return true }
+    }
+    false
+}
+
+pub impl System for Stars {
+    fn id(s: Self) -> str { "stars" }
+
+    fn layer(s: Self) -> RenderLayer { .Background }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool { !ctx.conditions.sun.is_day && !ctx.conditions.veils_the_sky() }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {
+        if ctx.size != s.size {
+            s.stars = scatter_stars(ctx.size, s.stars, mut rng)
+            s.size = ctx.size
+        }
+        if ctx.size.width == 0 || ctx.size.height == 0 {
+            s.shooting = .None
+            return
+        }
+        for star in mut s.stars {
+            star.phase += TWINKLE_STEP
+            star.brightness = (weathrz.libm.sin(star.phase) + 1.0) / 2.0
+        }
+        s.shooting = match s.shooting {
+            .Some(star) => fly_on(star, ctx.size.height)
+            .None => if rng.unit() < SHOOTING_CHANCE { .Some(new_shooting_star(ctx.size, mut rng)) } else { .None }
+        }
+    }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        let glyphs = ctx.state.glyphs
+        for star in s.stars {
+            let ch: u32 = if star.brightness > 0.8 { '*' } else if star.brightness > 0.4 { '+' } else { '.' }
+            let color = ctx.colors.stars[if star.brightness > 0.6 { 0 } else { 1 }]
+            r.render_char(star.x, star.y, weathrz.glyphs.swap(glyphs, .Star, ch), color)
+        }
+        let .Some(star) = s.shooting else { return }
+        for i in 0..TRAIL_CELLS {
+            let back = i.to_f32()
+            let at = cell_under(star.x - star.speed_x * back, star.y - star.speed_y * back)
+            let .Some((x, y)) = at else { continue }
+            let ch: u32 = match i { 0 => '*', 1 => '+', _ => '.' }
+            r.render_char(x, y, weathrz.glyphs.swap(glyphs, .Star, ch), ctx.colors.shooting_star)
+        }
+    }
+}
+
+priv fn fly_on(star: ShootingStar, height: u16) -> Option<ShootingStar> {
+    let moved = ShootingStar { x: star.x + star.speed_x, y: star.y + star.speed_y, ..star }
+    if moved.x < 0.0 || moved.y.to_u16() >= height { .None } else { .Some(moved) }
+}
+
+priv fn new_shooting_star(size: Size, mut rng: weathrz.rng.Rng) -> ShootingStar {
+    let x = rng.next_u16() % std.num.max(size.width / 2, 1) + size.width / 4
+    let y = rng.next_u16() % std.num.max(size.height / 4, 1)
+    let speed_x: f32 = if rng.flip() { 1.5 } else { -1.5 }
+    ShootingStar { x: x.to_f32(), y: y.to_f32(), speed_x, speed_y: 0.5 + rng.unit() * 0.5 }
+}

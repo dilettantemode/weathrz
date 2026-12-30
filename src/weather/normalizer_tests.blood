@@ -1,0 +1,49 @@
+namespace weathrz.weather
+
+test "every WMO code maps to its condition" {
+    let codes: [(i32, WeatherCondition); 28] = [
+        (0, .Clear), (1, .PartlyCloudy), (2, .PartlyCloudy), (3, .Overcast), (45, .Fog), (48, .Fog),
+        (51, .Drizzle), (53, .Drizzle), (55, .Drizzle), (56, .FreezingRain), (57, .FreezingRain),
+        (61, .Rain), (63, .Rain), (65, .Rain), (66, .FreezingRain), (67, .FreezingRain),
+        (71, .Snow), (73, .Snow), (75, .Snow), (77, .SnowGrains),
+        (80, .RainShowers), (81, .RainShowers), (82, .RainShowers), (85, .SnowShowers), (86, .SnowShowers),
+        (95, .Thunderstorm), (96, .ThunderstormHail), (99, .ThunderstormHail),
+    ]
+    for entry in codes { assert WeatherCondition.from_wmo(entry.0) == entry.1 }
+    assert WeatherCondition.from_wmo(42) == .Clear && WeatherCondition.from_wmo(-1) == .Clear
+}
+
+priv fn reading_of(code: i32, temperature: f64, precipitation: f64, is_day: i32) -> WeatherData
+    fails { std.json.Bad }
+{
+    let body = "{\"current\":{\"time\":\"2024-01-01T12:00\",\"temperature_2m\":$temperature,\"is_day\":$is_day,\"precipitation\":$precipitation,\"weather_code\":$code,\"wind_speed_10m\":10.0,\"wind_direction_10m\":180.0}}"
+    read_open_meteo(body, METRIC, 0.5)?
+}
+
+test "day and night are told apart" {
+    assert reading_of(0, 20.0, 0.0, 1)?.sun.is_day
+    assert !reading_of(0, 15.0, 0.0, 0)?.sun.is_day
+}
+
+test "a clear day reads as one" {
+    let data = reading_of(0, 22.5, 0.0, 1)?
+    assert data.condition == .Clear
+    assert data.temperature == 22.5
+    assert data.precipitation == 0.0
+    assert data.sun.is_day
+    assert data.moon_phase == .Some(0.5)
+}
+
+test "rain keeps its amount" {
+    let data = reading_of(61, 15.0, 5.2, 1)?
+    assert data.condition == .Rain
+    assert data.temperature == 15.0
+    assert data.precipitation == 5.2
+}
+
+test "a snowy night is below zero" {
+    let data = reading_of(71, -2.0, 3.5, 0)?
+    assert data.condition == .Snow
+    assert data.temperature < 0.0
+    assert !data.sun.is_day
+}

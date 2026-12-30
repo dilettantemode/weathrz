@@ -1,0 +1,429 @@
+/// The settings file, `config.toml`, once read.
+namespace weathrz.config
+
+pub const ENV_LATITUDE: str = "WEATHR_LATITUDE"
+pub const ENV_LONGITUDE: str = "WEATHR_LONGITUDE"
+pub const DEFAULT_THEME: str = "default"
+pub const DEFAULT_LATITUDE: f64 = 52.52
+pub const DEFAULT_LONGITUDE: f64 = 13.41
+const CONFIG_DIR: str = "weathrz"
+const UPSTREAM_CONFIG_DIR: str = "weathr"
+const CONFIG_FILE: str = "config.toml"
+const EVENTS_FILE: str = "events.toml"
+const THEMES_DIR: str = "themes"
+const SLOWEST_FPS: i64 = 5
+const FASTEST_FPS: i64 = 30
+
+@derive(Copy, Eq, Show)
+pub enum LocationDisplay { Coordinates, City, Mixed }
+
+@derive(Copy, Eq, Show)
+pub enum IconMode { Ascii, Nerd }
+
+/// Berlin, until the user or the network says otherwise.
+@derive(Eq)
+pub struct Location {
+    pub latitude: f64 = DEFAULT_LATITUDE
+    pub longitude: f64 = DEFAULT_LONGITUDE
+    pub auto: bool = true
+    pub hide: bool = false
+    pub city: Option<str> = Option<str>.None
+    pub name: Option<str> = Option<str>.None
+    pub display: LocationDisplay = LocationDisplay.Coordinates
+    pub city_name_language: str = "en"
+    pub ip_check: bool = false
+}
+
+@derive(Eq)
+pub struct EventsConfig {
+    pub enabled: bool = true
+    pub observances: bool = true
+    pub disable: Vec<str> = []
+    pub country: str = ""
+    pub warnings: Vec<str> = []
+}
+
+@derive(Eq)
+pub struct SkyConfig {
+    pub flyers: Vec<str> = []
+    pub characters: Vec<str> = []
+    pub every: Option<str> = Option<str>.None
+    pub specials: Option<str> = Option<str>.None
+    pub banner: Option<str> = Option<str>.None
+    pub painted: bool = false
+    pub warnings: Vec<str> = []
+}
+
+/// `[provider.MetOffice]`. The key is a secret: it never goes into a message or an argument list.
+@derive(Eq)
+pub struct MetOfficeConfig {
+    pub include_location_name: bool = true
+    pub api_key: str = ""
+    pub data_source: str = "BD1"
+}
+
+@derive(Eq)
+pub struct Config {
+    pub location: Location = Location {}
+    pub hide_hud: bool = false
+    pub units: weathrz.weather.WeatherUnits = weathrz.weather.METRIC
+    pub silent: bool = false
+    pub provider: weathrz.weather.Provider = weathrz.weather.Provider.OpenMeteo
+    pub met_office: MetOfficeConfig = MetOfficeConfig {}
+    pub theme: str = DEFAULT_THEME
+    pub hide: Vec<str> = []
+    pub icons: str = "ascii"
+    pub glyphs: str = ""
+    pub language: str = ""
+    pub events: EventsConfig = EventsConfig {}
+    pub sky: SkyConfig = SkyConfig {}
+    pub trees: str = ""
+    pub fps: Option<i64> = Option<i64>.None
+    pub idle_fps: Option<i64> = Option<i64>.None
+    pub update_check: Option<bool> = Option<bool>.None
+}
+
+@derive(Eq)
+pub struct FrameRates {
+    pub fps: u32
+    pub idle_fps: u32
+    pub warnings: Vec<str> = []
+}
+
+// Reading the file. A key that older versions knew must have the right type, or the whole file is
+// refused; the newer keys take any value and turn a wrong one into a warning.
+
+/// Reasons never repeat a value from the file: one of them may be an API key.
+priv fn unreadable(reason: str) -> weathrz.error.ConfigError { .Parse(reason.clone()) }
+
+priv fn bool_or(table: toml.Value, key: str, default: bool) -> bool fails { weathrz.error.ConfigError } {
+    match table.get(key) {
+        .None => default
+        .Some(.Bool(yes)) => yes
+        .Some(_) => fail unreadable("$key must be true or false")
+    }
+}
+
+priv fn text_of(table: toml.Value, key: str) -> Option<str> fails { weathrz.error.ConfigError } {
+    match table.get(key) {
+        .None => .None
+        .Some(.Str(text)) => .Some(text.clone())
+        .Some(.DateTime { raw, .. }) => .Some(raw.clone())
+        .Some(_) => fail unreadable("$key must be text")
+    }
+}
+
+priv fn number_or(table: toml.Value, key: str, default: f64) -> f64 fails { weathrz.error.ConfigError } {
+    match table.get(key) {
+        .None => default
+        .Some(.Float(x)) => x
+        .Some(.Int(n)) => n.to_f64()
+        .Some(_) => fail unreadable("$key must be a number")
+    }
+}
+
+/// The choice that `key` names, or `default` when the key is missing.
+priv fn choice_or<T: std.Copy>(table: toml.Value, key: str, choices: [(str, T)], default: T) -> T
+    fails { weathrz.error.ConfigError }
+{
+    let .Some(name) = text_of(table, key)? else { return default }
+    for choice in choices { if choice.0 == name { return choice.1 } }
+    fail unreadable("$key is not one of the known choices")
+}
+
+/// The table under `key`; anything else there is refused.
+priv fn table_of(table: toml.Value, key: str) -> Option<toml.Value> fails { weathrz.error.ConfigError } {
+    let .Some(value) = table.get(key) else { return .None }
+    if !(value is .Table(_)) { fail unreadable("$key must be a table") }
+    .Some(move value)
+}
+
+/// Any value as text: a string as it is, everything else the way it is written.
+priv fn value_text(value: toml.Value) -> str {
+    if value is .Str(text) { text.clone() } else { weathrz.toml_text.value(value) }
+}
+
+/// One name or a list of them.
+priv fn text_list(value: toml.Value) -> Vec<str> {
+    if value is .Array(items) { [value_text(item) for item in items] } else { [value_text(value)] }
+}
+
+priv fn any_text(table: toml.Value, key: str) -> Option<str> {
+    if table.get(key) is .Some(value) { .Some(value_text(value)) } else { .None }
+}
+
+priv fn any_list(table: toml.Value, key: str) -> Vec<str> {
+    if table.get(key) is .Some(value) { text_list(value) } else { [] }
+}
+
+/// A switch that warns about anything but true or false and keeps its default.
+priv fn switch(table: toml.Value, section: str, key: str, default: bool, mut warnings: Vec<str>) -> bool {
+    match table.get(key) {
+        .None => default
+        .Some(.Bool(yes)) => yes
+        .Some(other) => {
+            warnings.push("$section.$key = ${weathrz.toml_text.value(other)} is not true or false; using $default")
+            default
+        }
+    }
+}
+
+priv fn read_events(doc: toml.Value) -> EventsConfig {
+    let .Some(table) = doc.get("events") else { return EventsConfig {} }
+    if !(table is .Table(_)) {
+        return EventsConfig { warnings: ["events must be a table like [events]; using the defaults"] }
+    }
+    let warnings: Vec<str> = []
+    let enabled = switch(table, "events", "enabled", true, mut warnings)
+    let observances = switch(table, "events", "observances", true, mut warnings)
+    EventsConfig {
+        enabled, observances, disable: any_list(table, "disable"), country: any_text(table, "country") ?? "", warnings,
+    }
+}
+
+priv fn read_sky(doc: toml.Value) -> SkyConfig {
+    let .Some(table) = doc.get("sky") else { return SkyConfig {} }
+    if !(table is .Table(_)) {
+        return SkyConfig { warnings: ["sky must be a table like [sky]; using the defaults"] }
+    }
+    let warnings: Vec<str> = []
+    let painted = switch(table, "sky", "painted", false, mut warnings)
+    SkyConfig {
+        flyers: any_list(table, "flyers"),
+        characters: any_list(table, "characters"),
+        every: any_text(table, "every"),
+        specials: any_text(table, "specials"),
+        banner: any_text(table, "banner"),
+        painted, warnings,
+    }
+}
+
+/// Without a `[location]` the place comes from the network; a table that is there turns that off
+/// unless it says `auto = true`.
+priv fn read_location(doc: toml.Value) -> Location fails { weathrz.error.ConfigError } {
+    let .Some(table) = table_of(doc, "location")? else { return Location {} }
+    Location {
+        latitude: number_or(table, "latitude", DEFAULT_LATITUDE)?,
+        longitude: number_or(table, "longitude", DEFAULT_LONGITUDE)?,
+        auto: bool_or(table, "auto", false)?,
+        hide: bool_or(table, "hide", false)?,
+        city: text_of(table, "city")?,
+        name: text_of(table, "name")?,
+        display: choice_or(
+            table, "display", [("coordinates", .Coordinates), ("city", .City), ("mixed", .Mixed)], LocationDisplay.Coordinates,
+        )?,
+        city_name_language: text_of(table, "city_name_language")? ?? "en",
+        ip_check: bool_or(table, "ip_check", false)?,
+    }
+}
+
+priv fn read_units(doc: toml.Value) -> weathrz.weather.WeatherUnits fails { weathrz.error.ConfigError } {
+    let .Some(table) = table_of(doc, "units")? else { return weathrz.weather.METRIC }
+    weathrz.weather.WeatherUnits {
+        temperature: choice_or(
+            table, "temperature", [("celsius", .Celsius), ("fahrenheit", .Fahrenheit)], weathrz.weather.TemperatureUnit.Celsius,
+        )?,
+        wind_speed: choice_or(
+            table, "wind_speed", [("kmh", .Kmh), ("ms", .Ms), ("mph", .Mph), ("kn", .Kn)], weathrz.weather.WindSpeedUnit.Kmh,
+        )?,
+        precipitation: choice_or(
+            table, "precipitation", [("mm", .Mm), ("inch", .Inch)], weathrz.weather.PrecipitationUnit.Mm,
+        )?,
+    }
+}
+
+/// The first provider the file names, and what it says about the Met Office.
+priv fn read_provider(doc: toml.Value) -> (weathrz.weather.Provider, MetOfficeConfig) fails { weathrz.error.ConfigError } {
+    let provider: weathrz.weather.Provider = .OpenMeteo
+    let .Some(.Table(entries)) = table_of(doc, "provider")? else { return (provider, MetOfficeConfig {}) }
+    let first = true
+    let met_office = MetOfficeConfig {}
+    for entry in entries {
+        let named: weathrz.weather.Provider = match entry.key {
+            "OpenMeteo" => .OpenMeteo
+            "MetOffice" => .MetOffice
+            _ => fail unreadable("[provider] knows OpenMeteo and MetOffice")
+        }
+        if !(entry.value is .Table(_)) { fail unreadable("provider.${entry.key} must be a table") }
+        if first { provider = named }
+        first = false
+        if named is .MetOffice { met_office = read_met_office(entry.value)? }
+    }
+    (provider, met_office)
+}
+
+/// A table that is there leaves the place's name out unless it asks for it.
+priv fn read_met_office(table: toml.Value) -> MetOfficeConfig fails { weathrz.error.ConfigError } {
+    let source = text_of(table, "data_source")? ?? ""
+    MetOfficeConfig {
+        include_location_name: bool_or(table, "include_location_name", false)?,
+        api_key: text_of(table, "api_key")? ?? "",
+        data_source: if source.is_empty() { MetOfficeConfig {}.data_source } else { source },
+    }
+}
+
+priv fn parse_document(text: str) -> toml.Value fails { weathrz.error.ConfigError } {
+    toml.parse(weathrz.toml_text.unmarked(text)) catch { e => fail unreadable("line ${e.line}, column ${e.col}") }
+}
+
+priv fn read_document(doc: toml.Value) -> Config fails { weathrz.error.ConfigError } {
+    let (provider, met_office) = read_provider(doc)?
+    Config {
+        location: read_location(doc)?,
+        hide_hud: bool_or(doc, "hide_hud", false)?,
+        units: read_units(doc)?,
+        silent: bool_or(doc, "silent", false)?,
+        provider, met_office,
+        theme: text_of(doc, "theme")? ?? DEFAULT_THEME,
+        hide: any_list(doc, "hide"),
+        icons: any_text(doc, "icons") ?? "ascii",
+        glyphs: any_text(doc, "glyphs") ?? "",
+        language: any_text(doc, "language") ?? "",
+        events: read_events(doc),
+        sky: read_sky(doc),
+        trees: any_text(doc, "trees") ?? "",
+        fps: doc.get_int("fps"),
+        idle_fps: doc.get_int("idle_fps"),
+        update_check: if doc.get("update_check") is .None { .None } else { .Some(bool_or(doc, "update_check", true)?) },
+    }
+}
+
+/// The settings written in `text`.
+pub fn Config.parse(text: str) -> Config fails { weathrz.error.ConfigError } { read_document(parse_document(text)?)? }
+
+/// One coordinate without the other, which is most likely a mistake.
+priv fn half_a_place(doc: toml.Value) -> Option<str> {
+    let place = doc.get_table("location")?
+    match (place.get("latitude") is .Some(_), place.get("longitude") is .Some(_)) {
+        (true, false) => .Some("latitude is set but longitude is missing, defaulting longitude to 13.41 (Berlin).")
+        (false, true) => .Some("longitude is set but latitude is missing, defaulting latitude to 52.52 (Berlin).")
+        _ => .None
+    }
+}
+
+pub fn Config.load_from(path: str) -> Config needs { std.sys.Fs, std.sys.Stdio } fails { weathrz.error.ConfigError } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => fail .Read { path: path.clone(), reason: "$kind" }
+        std.Malformed { .. } => fail .Read { path: path.clone(), reason: "the file is not UTF-8" }
+    }
+    let doc = parse_document(text)?
+    if half_a_place(doc) is .Some(warning) { std.sys.Stdio.eprintln("Warning: $warning") }
+    read_document(doc)?
+}
+
+/// The user's settings, or the defaults with a hint when there is no file yet.
+pub fn Config.load() -> Config
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { weathrz.error.ConfigError }
+{
+    let .Some(path) = config_path() else { fail .NoConfigDir }
+    if !is_there(path) {
+        std.sys.Stdio.eprintln(
+            "Warning: Config file not found. Create one at ${weathrz.util.quoted(path)} to customize settings.",
+        )
+        std.sys.Stdio.eprintln("Tip: Set latitude and longitude in config.toml for more accurate weather.")
+        return with_env(Config {})?
+    }
+    let config = with_env(Config.load_from(path)?)?
+    validate(config)?
+    config
+}
+
+/// A coordinate from the environment wins over the file and turns the network lookup off.
+priv fn with_env(move c: Config) -> Config needs { std.sys.Env } fails { weathrz.error.ConfigError } {
+    if env_coordinate(ENV_LATITUDE)? is .Some(latitude) {
+        c.location.latitude = latitude
+        c.location.auto = false
+    }
+    if env_coordinate(ENV_LONGITUDE)? is .Some(longitude) {
+        c.location.longitude = longitude
+        c.location.auto = false
+    }
+    c
+}
+
+priv fn env_coordinate(name: str) -> Option<f64> needs { std.sys.Env } fails { weathrz.error.ConfigError } {
+    let .Some(value) = std.sys.Env.var(name) else { return .None }
+    .Some(std.num.parse_f64(value.trim()) catch { _ => fail .InvalidEnvVar { name: name.clone(), value } })
+}
+
+priv fn validate(c: Config) fails { weathrz.error.ConfigError } {
+    let at = c.location
+    if at.latitude < -90.0 || at.latitude > 90.0 { fail .InvalidLatitude(at.latitude) }
+    if at.longitude < -180.0 || at.longitude > 180.0 { fail .InvalidLongitude(at.longitude) }
+}
+
+// Where the files are.
+
+/// The folder that holds every program's settings.
+priv fn settings_root(os: std.os.Os) -> Option<str> needs { std.sys.Env } {
+    if os is .MacOs { return .Some(std.path.join(std.sys.home_dir()?, "Library/Application Support")) }
+    std.sys.config_dir()
+}
+
+/// Whether something can be read at `path`: a link to a missing file counts as nothing.
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))? } is .Ok(_)
+}
+
+/// The app's own file, unless only the one of the upstream `weathr` exists.
+priv fn config_in(root: str) -> str needs { std.sys.Fs } {
+    let own = std.path.join(std.path.join(root, CONFIG_DIR), CONFIG_FILE)
+    let upstream = std.path.join(std.path.join(root, UPSTREAM_CONFIG_DIR), CONFIG_FILE)
+    if !is_there(own) && is_there(upstream) { upstream } else { own }
+}
+
+pub fn config_path() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    .Some(config_in(settings_root(std.os.target())?))
+}
+
+/// `name` in the folder that holds `config.toml`.
+priv fn beside_config(name: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    .Some(std.path.join(std.path.parent(config_path()?) ?? return .None, name))
+}
+
+/// Where the user's own days are.
+pub fn events_path() -> Option<str> needs { std.sys.Env, std.sys.Fs } { beside_config(EVENTS_FILE) }
+
+pub fn themes_dir() -> Option<str> needs { std.sys.Env, std.sys.Fs } { beside_config(THEMES_DIR) }
+
+// What the settings mean.
+
+/// Whether to look for a newer release at startup: yes, unless the file says no.
+pub fn Config.wants_update_check(c: Config) -> bool { c.update_check ?? true }
+
+pub fn Config.theme_name(c: Config) -> str {
+    let name = c.theme.trim()
+    if name.is_empty() { DEFAULT_THEME } else { name }
+}
+
+priv fn frame_rate(key: str, wanted: i64, mut warnings: Vec<str>) -> u32 {
+    let rate = std.num.clamp(wanted, SLOWEST_FPS, FASTEST_FPS)
+    if rate != wanted {
+        warnings.push("$key = $wanted is out of range ($SLOWEST_FPS-$FASTEST_FPS); using $rate")
+    }
+    rate.to_u32()
+}
+
+/// Frames a second while something moves and while nothing does; an idle rate of 0 means none.
+pub fn Config.frame_rates(c: Config) -> FrameRates {
+    let warnings: Vec<str> = []
+    let fps = frame_rate("fps", c.fps ?? 30, mut warnings)
+    let idle = c.idle_fps ?? 5
+    let idle_fps: u32 = if idle == 0 { 0 } else { frame_rate("idle_fps", idle, mut warnings) }
+    FrameRates { fps, idle_fps, warnings }
+}
+
+pub fn Config.trees_setting(c: Config) -> Result<weathrz.scene.TreesSetting, str> { weathrz.scene.parse_trees(c.trees) }
+
+pub fn Config.text_language(c: Config) -> Result<weathrz.text.Language, str> { weathrz.text.parse_language(c.language) }
+
+pub fn Config.glyph_mode(c: Config) -> Result<weathrz.glyphs.Glyphs, str> { weathrz.glyphs.parse(c.glyphs) }
+
+pub fn Config.icon_mode(c: Config) -> Result<IconMode, str> {
+    let name = c.icons.trim()
+    match name {
+        "" | "ascii" => .Ok(.Ascii)
+        "nerd" => .Ok(.Nerd)
+        _ => .Err("icons = \"$name\" is not valid (use \"ascii\" or \"nerd\"); using \"ascii\"")
+    }
+}

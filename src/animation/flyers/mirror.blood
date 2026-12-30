@@ -1,0 +1,42 @@
+/// Turning a picture round, so that it can fly the other way.
+namespace weathrz.animation
+
+const MIRROR_PAIRS: [(u32, u32); 6] = [('/', '\\'), ('(', ')'), ('<', '>'), ('[', ']'), ('{', '}'), ('`', '\'')]
+const MIRROR_SAME: str = " -_=|.,\"*:;~^+#!@%08AHIMOTUVWXYilovwx"
+
+/// The character that looks like `ch` in a mirror, if there is one.
+pub fn mirror_char(ch: u32) -> Option<u32> {
+    for same: u32 in MIRROR_SAME.chars() { if ch == same { return .Some(ch) } }
+    for pair in MIRROR_PAIRS {
+        if ch == pair.0 { return .Some(pair.1) }
+        if ch == pair.1 { return .Some(pair.0) }
+    }
+    .None
+}
+
+/// The rows padded to `width` and turned round, or nothing when `turned` cannot turn a character.
+priv fn flip_rows(rows: [str], width: u64, turned: u32 -> Option<u32>) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    for row in rows {
+        let chars = weathrz.util.chars(row)
+        while chars.len() < width { chars.push(' ') }
+        let flipped = ""
+        for i in 0..chars.len() {
+            let .Some(ch) = turned(chars[chars.len() - 1 - i]) else { return .None }
+            flipped.push_scalar(ch)
+        }
+        out.push(flipped.trim_end())
+    }
+    .Some(move out)
+}
+
+pub fn mirror_rows(rows: [str], width: u64) -> Option<Vec<str>> { flip_rows(rows, width, { ch => mirror_char(ch) }) }
+
+/// The same poses facing the other way, or nothing when a character has no mirror image.
+pub fn Drawing.mirrored(d: Drawing) -> Option<Drawing> {
+    let width = d.width()
+    let turned = Drawing { frames: [] }
+    for frame in d.frames { turned.frames.push(mirror_rows(frame, width)?) }
+    for mask in d.masks { turned.masks.push(flip_rows(mask, width, { letter => .Some(letter) })?) }
+    .Some(move turned)
+}

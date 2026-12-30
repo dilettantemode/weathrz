@@ -1,0 +1,61 @@
+namespace weathrz.scene
+
+test "the layout gives the door and the roof line" {
+    let layout = World.new(110, 32, weathrz.hide.HiddenDecorations {}).layout()
+    assert layout.ground_y == 25
+    assert layout.skyline_y == 15
+    assert layout.chimney == .Some(Point { x: 35, y: 15 })
+    assert layout.door == .Some(DoorAnchor { x: 39, width: 4, ground_y: 25 })
+}
+
+test "short panes give up soil before the scene sinks" {
+    assert ground_y(32) == 25
+    assert ground_y(20) == 13
+    assert ground_y(12) == 10
+    for height in 14u16..20 {
+        assert ground_y(height) == TALLEST_TREE_ROWS
+        assert height - ground_y(height) >= FEWEST_SOIL_ROWS
+    }
+}
+
+test "a scene of any size draws without trapping" {
+    let colors = plain_colors()
+    let yard = Yard { wind_kmh: 60.0, toward_east: -1.0, frame: std.u64.MAX, wet: true, seed: std.u64.MAX }
+    let garden = Garden { sway: -2, ornaments: .Some(3), yard, ..plain_garden() }
+    for width in [0u16, 1, 19, 59, 104, 121, 200, 65535] {
+        for height in [0u16, 1, 2, 9, 12, 13, 40] {
+            let r = weathrz.render.Renderer.headless_truecolor(width, height)
+            r.paint_backdrop(Vec.filled(height.to_u64(), weathrz.render.Color.Rgb { r: 9, g: 9, b: 30 }))
+            let world = World.new(width, height, weathrz.hide.HiddenDecorations {})
+            world.render(mut r, SceneContext { colors, garden, glow_windows: true })
+            assert world.layout().width == width
+        }
+    }
+}
+
+/// The colour of the first cell with this character, reading from the top.
+priv fn color_of(r: weathrz.render.Renderer, ch: u32) -> weathrz.render.Color {
+    let (width, height) = r.size()
+    for y in 0..height {
+        for x in 0..width { if r.cell_at(x, y).0 == ch { return r.cell_at(x, y).1 } }
+    }
+    .Reset
+}
+
+test "the scene wears the half of the theme it is given" {
+    let theme = weathrz.theme.default_colors()
+    assert theme.night.tree == .Rgb { r: 0, g: 50, b: 0 }
+    let world = World.new(110, 32, weathrz.hide.HiddenDecorations {})
+    let garden = plain_garden()
+    let r = weathrz.render.Renderer.headless_truecolor(110, 32)
+    world.render(mut r, SceneContext { colors: theme.night, garden, glow_windows: false })
+    assert r.cell_at(35 + 1, 16) == ('|', .DarkMagenta)
+    assert color_of(r, '%') == .Rgb { r: 0, g: 50, b: 0 }
+    r.clear()
+    world.render(mut r, SceneContext { colors: theme.day, garden, glow_windows: false })
+    assert r.cell_at(35 + 1, 16) == ('|', .DarkRed)
+    // The path to the door, and a wild flower's fourth colour.
+    assert r.cell_at(40, 24) == ('=', theme.day.trim)
+    assert theme.day.path == .Reset
+    assert theme.day.flowers[3] == .Yellow
+}

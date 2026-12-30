@@ -1,0 +1,36 @@
+namespace weathrz.scene
+
+priv fn sky_rgb(c: weathrz.render.Color) -> weathrz.render.Rgb {
+    let shade = weathrz.render.rgb(c)
+    assert shade is .Some(_)
+    shade ?? weathrz.render.Rgb { r: 0, g: 0, b: 0 }
+}
+
+test "the sky stops at the ground and lightens toward the horizon" {
+    let rows = sky_rows(32, 25, .Some(45.0), true, .Clear)
+    assert rows.len() == 32
+    for y in 25u64..32 { assert rows[y] == .Reset }
+    let top = sky_rgb(rows[0])
+    let horizon = sky_rgb(rows[24])
+    assert top == SKY_STOPS[3].top
+    assert horizon == SKY_STOPS[3].horizon
+    assert horizon.b > top.b // bluer and lighter low down
+}
+
+test "dusk glows warm and night is dark" {
+    let dusk = sky_rgb(sky_rows(32, 25, .Some(2.0), false, .Clear)[24])
+    assert dusk.r > dusk.b
+    let night = sky_rgb(sky_rows(32, 25, .Some(-30.0), false, .Clear)[0])
+    assert night == SKY_STOPS[0].top
+    assert sky_rgb(sky_rows(32, 25, .None, false, .Clear)[0]) == night
+}
+
+priv fn spread(c: weathrz.render.Rgb) -> u8 {
+    std.num.max(std.num.max(c.r, c.g), c.b) - std.num.min(std.num.min(c.r, c.g), c.b)
+}
+
+test "clouds and fog grey the sky" {
+    let clear = sky_rgb(sky_rows(32, 25, .Some(45.0), true, .Clear)[10])
+    let rain = sky_rgb(sky_rows(32, 25, .Some(45.0), true, .Rain)[10])
+    assert spread(rain) < spread(clear)
+}

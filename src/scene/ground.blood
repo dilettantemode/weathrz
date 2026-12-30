@@ -1,0 +1,30 @@
+/// The grass line with its wild flowers, and the soil or the road under it.
+namespace weathrz.scene
+
+/// A number under 100 that is always the same for one cell.
+@overflow(wrap)
+priv fn speckle(x: u32, y: u32) -> u32 { (x ^ 0x5DEECE6) * (y ^ 0xB) % 100 }
+
+priv fn render_ground(mut r: weathrz.render.Renderer, width: u16, top: u16, bottom: u16, ctx: SceneContext) {
+    for y in top..bottom {
+        for x in 0..width {
+            let (ch, color) = ground_cell(x, y - top, ctx)
+            r.render_char(x, y, ch, color)
+        }
+    }
+}
+
+priv fn ground_cell(x: u16, depth: u16, ctx: SceneContext) -> (u32, weathrz.render.Color) {
+    let colors = ctx.colors
+    let yard = ctx.garden.yard
+    let roll = speckle(x.to_u32(), depth.to_u32())
+    if depth == 0 {
+        if roll < 5 { return ('*', colors.flowers[x.to_u64() % 4]) }
+        if roll < 15 { return (grass(',', x, yard), colors.grass_alt) }
+        return (grass('^', x, yard), colors.grass)
+    }
+    if yard.road {
+        if road_row(depth) is .Some(ch) { return (ch, colors.path) }
+    }
+    (if roll < 20 { '~' } else if roll < 25 { '.' } else { ' ' }, colors.soil)
+}

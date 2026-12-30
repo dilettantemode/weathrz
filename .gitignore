@@ -1,0 +1,8 @@
+# Build output
+/weathrz
+dist/
+target/
+
+# Local secrets (GH_TOKEN etc.) and settings
+.env
+.claude/

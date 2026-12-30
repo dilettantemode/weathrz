@@ -1,0 +1,75 @@
+namespace weathrz.scene
+
+priv fn windy(wind_kmh: f32, toward_east: f32, frame: u64) -> Yard { Yard { wind_kmh, toward_east, frame } }
+
+priv fn lawn(columns: u16, yard: Yard) -> str {
+    let out = ""
+    for x in 0..columns { out.push_scalar(grass('^', x, yard)) }
+    out
+}
+
+test "grass stands in calm air and leans downwind in gusts" {
+    assert lawn(60, windy(3.0, 1.0, 0)) == "^".repeat(60)
+    let breeze = lawn(48, windy(20.0, 1.0, 0))
+    assert breeze.contains("/") && breeze.contains("^")
+    assert !breeze.contains("\\")
+    assert lawn(48, windy(20.0, -1.0, 0)).contains("\\")
+    let gale = lawn(120, windy(60.0, 1.0, 0))
+    let bent: u64 = 0
+    for ch: u32 in gale.chars() { if ch == '/' { bent += 1 } }
+    assert bent <= 72
+    assert !gale.contains("/////")
+}
+
+test "a wild flower does not lean" {
+    let colors = plain_colors()
+    let calm = SceneContext { colors, garden: plain_garden(), glow_windows: false }
+    let gale = SceneContext { colors, garden: Garden { yard: windy(60.0, 1.0, 0), ..plain_garden() }, glow_windows: false }
+    let flowers: u64 = 0
+    for x in 0u16..400 {
+        if ground_cell(x, 0, calm).0 != '*' { continue }
+        flowers += 1
+        assert ground_cell(x, 0, gale).0 == '*'
+    }
+    assert flowers > 0
+}
+
+test "the gust travels" {
+    assert lawn(48, windy(20.0, 1.0, 0)) != lawn(48, windy(20.0, 1.0, 30))
+}
+
+test "the pond ripples and rain rings it" {
+    let still = pond(windy(0.0, 0.0, 0))
+    assert still != pond(windy(0.0, 0.0, RIPPLE_FRAMES))
+    assert still.any({ bit => bit.part == .Rim })
+    assert !still.any({ bit => bit.part == .Ring })
+    assert pond(Yard { wet: true }).any({ bit => bit.part == .Ring })
+    for row in POND { assert row.len() <= 13 }
+}
+
+priv fn blooms(bits: [Bit]) -> str {
+    let out = ""
+    for bit in bits { if bit.part is .Bloom(_) { out.push_scalar(bit.ch) } }
+    out
+}
+
+test "flower beds vary with the place but stay put" {
+    let jakarta = bed(3, seed_for(-6.2088, 106.8456))
+    assert jakarta == bed(3, seed_for(-6.2088, 106.8456))
+    assert blooms(jakarta).len() == 3
+    let stems: u64 = 0
+    for bit in jakarta { if bit.ch == '|' { stems += 1 } }
+    assert stems == 3
+    let places: [(f64, f64); 4] = [(51.5, -0.13), (35.7, 139.7), (-23.5, -46.6), (28.6, 77.2)]
+    let differs = false
+    for (lat, lon) in places { if blooms(bed(3, seed_for(lat, lon))) != blooms(jakarta) { differs = true } }
+    assert differs
+}
+
+test "the road clears three rows and draws a kerb" {
+    assert road_row(0) == .None
+    assert road_row(1) == .Some(' ')
+    assert road_row(3) == .Some(' ')
+    assert road_row(4) == .Some('=')
+    assert road_row(5) == .None
+}

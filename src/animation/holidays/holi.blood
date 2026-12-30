@@ -1,0 +1,113 @@
+/// Puffs of coloured powder over the yard on Holi, and the stains they leave until the next day.
+namespace weathrz.animation
+
+pub const HOLI_ID: str = "holi_colours"
+
+const PUFF_FRAMES: u32 = 45
+const MAX_PUFFS: u64 = 8
+const SHORTEST_PUFF_GAP: u32 = 8
+const LONGEST_PUFF_GAP: u32 = 30
+const MAX_STAINS: u64 = 160
+const STAINS_PER_PUFF: u64 = 3
+const PUFFS_ABOVE_GROUND: i32 = 4
+const STAINS_BELOW_GROUND: i32 = 5
+
+@derive(Copy, Eq, Show)
+struct HoliPuff { x: i32, y: i32, age: u32, letter: u32 }
+
+pub struct HoliColours {
+    priv puffs: Vec<HoliPuff>
+    priv stains: Vec<Placed>
+    priv wait: u32
+    priv day: Option<std.time.Date>
+}
+
+pub fn HoliColours.new() -> HoliColours { HoliColours { puffs: [], stains: [], wait: 0, day: .None } }
+
+/// Adds a cloud that starts as one grain and thins out as it grows.
+priv fn push_puff(mut out: Vec<Placed>, puff: HoliPuff, size: Size) {
+    let radius = (puff.age * 3 / PUFF_FRAMES).to_i32()
+    let reach = 2 * radius
+    for dy in -radius..radius + 1 {
+        for dx in -reach..reach + 1 {
+            let distance = dx.abs() + 2 * dy.abs()
+            if distance > reach { continue }
+            let ch: u32 = if radius == 1 && distance == 0 {
+                '@'
+            } else if radius <= 1 {
+                '*'
+            } else if (dx + dy + puff.age.to_i32()) % 3 == 0 {
+                '.'
+            } else {
+                continue
+            }
+            push_placed(mut out, puff.x + dx, puff.y + dy, ch, puff.letter, size)
+        }
+    }
+}
+
+priv fn leave_stains(mut stains: Vec<Placed>, puff: HoliPuff, size: Size, ground: i32, mut rng: weathrz.rng.Rng) {
+    for _ in 0..STAINS_PER_PUFF {
+        let x = puff.x + rng.pick_i32(-4, 4)
+        let y = ground + rng.pick_i32(1, STAINS_BELOW_GROUND)
+        let ch: u32 = if rng.chance(0.5) { ',' } else { '.' }
+        push_placed(mut stains, x, y, ch, puff.letter, size)
+        if stains.len() > MAX_STAINS { stains.drop_front(1) }
+    }
+}
+
+priv fn step_holi(mut h: HoliColours, day: std.time.Date, size: Size, horizon_y: u16, mut rng: weathrz.rng.Rng) {
+    if h.day != .Some(day) {
+        h.day = .Some(day)
+        h.puffs.clear()
+        h.stains.clear()
+    }
+    let ground = horizon_y.to_i32()
+    for puff in mut h.puffs {
+        puff.age += 1
+        if puff.age >= PUFF_FRAMES { leave_stains(mut h.stains, puff, size, ground, mut rng) }
+    }
+    h.puffs.retain { puff => puff.age < PUFF_FRAMES }
+    if h.wait > 0 {
+        h.wait -= 1
+        return
+    }
+    if h.puffs.len() < MAX_PUFFS && size.width > 4 {
+        let x = rng.pick_i32(2, size.width.to_i32() - 3)
+        let y = ground + rng.pick_i32(-PUFFS_ABOVE_GROUND, STAINS_BELOW_GROUND - 2)
+        let letter = PARTY_LETTERS[rng.pick(0, PARTY_LETTERS.len() - 1)]
+        h.puffs.push(HoliPuff { x, y, age: 0, letter })
+    }
+    h.wait = rng.pick_u32(SHORTEST_PUFF_GAP, LONGEST_PUFF_GAP)
+}
+
+priv fn placed_holi(h: HoliColours, size: Size) -> Vec<Placed> {
+    // The pane may have shrunk since a stain was left; the renderer drops what is outside.
+    let out = h.stains.clone()
+    for puff in h.puffs { push_puff(mut out, puff, size) }
+    out
+}
+
+/// Whether the eve is over: the powder is for the day itself.
+priv fn holi_day_began(events: weathrz.events.ActiveEvents) -> bool {
+    let .Some(since) = events.since_start_of(.Holi) else { return false }
+    started_at_hour(events, since) != EVE_STARTS_AT || since >= EVE_MS
+}
+
+pub impl System for HoliColours {
+    fn id(s: Self) -> str { HOLI_ID }
+
+    fn layer(s: Self) -> RenderLayer { .PostScene }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool {
+        ctx.conditions.sun.is_day && !rain_or_snow_falls(ctx.conditions) && holi_day_began(ctx.events)
+    }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {
+        step_holi(mut s, ctx.events.now.date(), ctx.size, ctx.horizon_y, mut rng)
+    }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        draw_placed(mut r, placed_holi(s, ctx.size), ctx.colors.palette)
+    }
+}

@@ -1,0 +1,63 @@
+namespace weathrz.events
+
+/// Every id in `docs/holidays/`, and the dates its table lists, sorted and joined by spaces.
+priv fn documented() -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, toml.Error } {
+    let out: Vec<(str, str)> = []
+    for file in std.sys.Fs.list("docs/holidays")? {
+        let blocks = std.sys.Fs.read_text("docs/holidays/${file.name}")?.split("```toml")
+        for i in 1..blocks.len() {
+            let doc = toml.parse(blocks[i].split("```")[0].clone())?
+            for holiday in doc.get_array("holiday") ?? [] {
+                let country = (holiday.get_str("country") ?? "").lower()
+                let id = "${if country == "uk" { "gb" } else { country }}:${holiday.get_str("id") ?? ""}"
+                let dates = documented_dates(holiday)
+                // An id in two documents keeps its later table.
+                out.retain { row => row.0 != id }
+                out.push((id, dates))
+            }
+        }
+    }
+    out
+}
+
+priv fn documented_dates(holiday: toml.Value) -> str {
+    let dates: Vec<str> = []
+    if holiday is .Table(entries) {
+        for entry in entries {
+            if !entry.key.starts_with("dates_") { continue }
+            for date in holiday.get_array(entry.key) ?? [] { if date is .Str(text) { dates.push(text.clone()) } }
+        }
+    }
+    dates.sort()
+    weathrz.util.join(dates, " ")
+}
+
+test "the generated dates match the holiday documents" {
+    let read: Option<Vec<(str, str)>> = provide { std.sys.Host } { try documented() }
+    let .Some(documents) = read else { assert false; return }
+    assert documents.len() > WORLD_DATES.len()
+    for (id, dates) in WORLD_DATES {
+        let expected = dates.split(" ")
+        expected.sort()
+        let .Some(i) = documents.find_index({ row => row.0 == id }) else { assert false; return }
+        assert documents[i].1 == weathrz.util.join(expected, " ")
+    }
+    let left_out: Vec<str> = []
+    for (id, _) in documents {
+        if id.ends_with(":christmas") || id.ends_with(":new_year") || id.starts_with("mx:media_asta_") { continue }
+        let generated = false
+        for (known, _) in WORLD_DATES { if known == id { generated = true } }
+        if !generated { left_out.push(id.clone()) }
+    }
+    assert left_out == ["et:derg_downfall_day"]
+    let mexico_lowers: u64 = 0
+    for (id, _) in WORLD_DATES { if id.starts_with("mx:media_asta_") { mexico_lowers += 1 } }
+    assert mexico_lowers == 9
+}
+
+test "every generated holiday has its documented dates and its sources" {
+    let days = world_days()
+    assert days.len() == WORLD_DATES.len()
+    for i in 0..days.len() { assert days[i].id == WORLD_DATES[i].0 }
+    for (country, year) in LAST_YEARS { assert last_year_for(country) == year && last_year_for(country.lower()) == year }
+}

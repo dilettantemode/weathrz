@@ -1,0 +1,114 @@
+/// The live terminal: raw mode, the alternate screen, key presses, resizes and focus.
+///
+/// `terminal.Host` undoes every mode it sets, on a normal close and when the program is killed.
+namespace weathrz.term
+
+@derive(Copy, Eq, Show)
+pub enum Event {
+    Key { code: u32, ctrl: bool }
+    FocusLost
+    FocusGained
+    Resize { width: u16, height: u16 }
+    /// The terminal went away or stopped answering.
+    Closed
+}
+
+pub const ESCAPE: u32 = 27
+const STDIN: i32 = 0
+const STDOUT: i32 = 1
+const TERMINAL_DEVICE: str = "/dev/tty"
+
+pub struct Term {
+    priv host: terminal.Host
+    priv stream: terminal.InputStream
+    priv input: std.bytes.Bytes
+    priv was_report: bool
+    priv gone: bool
+}
+
+/// Puts the terminal in the place of a standard input that is a file, a pipe or closed, so that
+/// the keys still work: the lowest free number is the one a newly opened file gets.
+priv fn read_keys_from_terminal() needs { std.os.Libc } {
+    if !(std.os.target() is .Linux) { return }
+    let .Ok(found) = try { std.os.open(TERMINAL_DEVICE, std.os.O_RDWR, 0)? } else { return }
+    if found.borrow().raw_fd() == STDIN {
+        let _ = std.os.into_raw(move found)
+        return
+    }
+    std.os.close(move found) ?? ()
+    std.os.close(std.os.from_raw(STDIN)) ?? ()
+    if try { std.os.open(TERMINAL_DEVICE, std.os.O_RDWR, 0)? } is .Ok(keys) { let _ = std.os.into_raw(move keys) }
+}
+
+pub fn Term.open() -> Term
+    needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Env, std.sys.Stdio }
+{
+    if !std.sys.Stdio.is_tty(STDIN) && std.sys.Stdio.is_tty(STDOUT) { read_keys_from_terminal() }
+    let host = terminal.Host.open_options(terminal.HostOptions { mouse: false, kitty: false, probes: false })
+    let gone = !host.is_tty()
+    Term { host: move host, stream: terminal.input_stream(), input: std.bytes.Bytes.new(), was_report: false, gone }
+}
+
+pub fn Term.is_open(t: Term) -> bool { !t.gone }
+
+/// The size as the terminal reports it: a new pane may have none yet, and answers zeros.
+/// (`terminal.Host.size` would say 80x24 then.)
+pub fn Term.size(t: Term) -> (u16, u16) needs { terminal.HostSys, std.os.Libc } {
+    match try { std.os.term_winsize(STDOUT)? } {
+        .Ok(size) => (size.cols, size.rows)
+        .Err(_) => {
+            let size = t.host.size()
+            (size.ws_col, size.ws_row)
+        }
+    }
+}
+
+pub fn Term.write(mut t: Term, frame: [u8]) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    if frame.len() > 0 && !t.host.write(frame) { t.gone = true }
+}
+
+/// The next event the app cares about among those already read.
+priv fn Term.next_read(mut t: Term) -> Option<Event> {
+    while t.input.len() > 0 {
+        let now = std.perf.now_ns()
+        let event = if t.was_report {
+            terminal.decode_host_report(mut t.stream, t.input.view_of(), now)
+        } else {
+            terminal.decode(mut t.stream, t.input.view_of(), now)
+        }
+        match event {
+            .None => {
+                terminal.compact_input(mut t.stream, mut t.input)
+                return .None
+            }
+            .Key { code, mods, kind, .. } => if kind != terminal.KEY_RELEASE {
+                return .Some(.Key { code, ctrl: (mods & terminal.MOD_CTRL) != 0 })
+            }
+            .Focus(gained) => return .Some(if gained { .FocusGained } else { .FocusLost })
+            .Resize { cols, rows, .. } => return .Some(.Resize { width: cols.to_u16(), height: rows.to_u16() })
+            _ => {}
+        }
+    }
+    .None
+}
+
+/// Waits up to `wait_ns` for something to happen.
+pub fn Term.poll(mut t: Term, wait_ns: u64) -> Option<Event> needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    if t.gone { return .Some(.Closed) }
+    if t.next_read() is .Some(event) { return .Some(event) }
+    let buffer: [u8; 4096] = [0; 4096]
+    let deadline = t.stream.wait_deadline(std.perf.now_ns() + std.num.max(wait_ns, 1))
+    let got = t.host.read(deadline, mut buffer)
+    if got < 0 {
+        t.gone = true
+        return .Some(.Closed)
+    }
+    if got > 0 { t.input.push_bytes(buffer[0..got.to_u64()]) }
+    t.was_report = t.host.last_read_was_report()
+    t.next_read()
+}
+
+pub fn Term.close(move t: Term) needs { terminal.HostSys, std.os.Libc, std.os.ExitCleanup } {
+    let Term { host, .. } = move t
+    let _ = terminal.Host.close(move host)
+}

@@ -1,0 +1,132 @@
+/// The readings that version 1.1.1's `--line` and `--json` texts were recorded with, and the same
+/// texts from this app. `blood run weathrz.golden.line.main -- line` (or `json`) prints them for a diff.
+namespace weathrz.golden.line
+
+const READINGS: u64 = 90
+
+/// Weather codes of the hours ahead, two hours each.
+const CODES: [[i32; 5]; 4] = [[0, 61, 61, 3, 3], [95, 95, 80, 2, 1], [3, 3, 3, 63, 96], [71, 45, 51, 82, 0]]
+
+priv fn outlook(n: u64) -> Vec<weathrz.weather.HourPoint> {
+    let kind = n % 5
+    let hours: Vec<weathrz.weather.HourPoint> = []
+    if kind == 0 { return hours }
+    let chances: [Option<u8>; 4] = [.Some(90), .Some(35), .None, .Some(70)]
+    let amounts: [f64; 4] = [0.0, 0.6, 3.25, 0.1]
+    for hour in 14..24u64 {
+        hours.push(weathrz.weather.HourPoint {
+            time: "2026-10-23T$hour:00",
+            probability: chances[(hour + n) % 4],
+            code: CODES[kind - 1][(hour - 14) / 2],
+            precipitation: amounts[hour * kind % 4],
+        })
+    }
+    hours
+}
+
+pub fn reading(n: u64) -> weathrz.weather.WeatherData {
+    let temperatures: [f64; 5] = [24.0, -3.25, 0.04, 31.95, -0.04]
+    let rain: [f64; 6] = [0.0, 0.4, 2.55, 0.0, 12.0, 0.04]
+    let winds: [f64; 4] = [2.7777, 0.0, 12.5, 7.35]
+    let moons: [Option<f64>; 3] = [.None, .Some(0.37), .Some(0.99)]
+    let humidities: [Option<f64>; 3] = [.Some(81.0), .None, .Some(45.5)]
+    let feels: [Option<f64>; 4] = [.Some(27.0), .None, .Some(-9.6), .Some(32.4)]
+    let uv: [Option<f64>; 6] = [.None, .Some(6.2), .Some(2.4), .Some(11.4), .Some(2.96), .Some(8.0)]
+    let sun = weathrz.weather.CelestialEvents { is_day: n % 2 == 0 }
+    if n % 3 != 1 {
+        sun.rise = .Some(weathrz.time.Tod.of(5, 48))
+        sun.set = .Some(weathrz.time.Tod.of(17, 52))
+    }
+    if n % 4 == 3 { sun.utc_offset_secs = .Some(19_800) }
+    weathrz.weather.WeatherData {
+        condition: weathrz.weather.CONDITIONS[n % 14].0,
+        temperature: temperatures[n % 5],
+        precipitation: rain[n % 6],
+        wind_speed: winds[n % 4],
+        wind_direction: (n * 37 % 360).to_f64(),
+        sun,
+        moon_phase: moons[n % 3],
+        humidity: humidities[n % 3],
+        timestamp: "2026-10-23T14:20",
+        feels_like: feels[n % 4],
+        uv_index: uv[n % 6],
+        outlook: outlook(n),
+    }
+}
+
+pub fn greeting(n: u64) -> Option<weathrz.hud.Greeting> {
+    match n % 3 {
+        1 => .Some(weathrz.hud.Greeting {
+            icon: 0xf0973, text: "Selamat Hari Raya Nyepi · Tahun Baru Saka 1948", short: .Some("Selamat Hari Raya Nyepi"),
+        })
+        2 => .Some(weathrz.hud.Greeting { icon: 0xf0a16, text: "Happy Halloween", short: .None })
+        _ => .None
+    }
+}
+
+pub fn place(n: u64) -> Option<str> {
+    match n / 2 % 3 { 1 => .Some("Jakarta"), 2 => .Some("Llanfairpwllgwyngyll"), _ => .None }
+}
+
+priv fn age(n: u64) -> Option<u64> {
+    let ages: [Option<u64>; 6] = [.None, .Some(599), .Some(600), .Some(3599), .Some(3600), .Some(90_000)]
+    ages[n % 6]
+}
+
+pub fn units(n: u64) -> weathrz.weather.WeatherUnits {
+    let winds: [weathrz.weather.WindSpeedUnit; 4] = [.Kmh, .Ms, .Mph, .Kn]
+    weathrz.weather.WeatherUnits {
+        temperature: if n % 2 == 0 { .Celsius } else { .Fahrenheit },
+        wind_speed: winds[n % 4],
+        precipitation: if n / 2 % 2 == 0 { .Mm } else { .Inch },
+    }
+}
+
+/// Every `--line` text, one a line.
+pub fn line_table() -> str {
+    let out = ""
+    for n in 0..READINGS {
+        let config = weathrz.config.Config {
+            icons: if n / 3 % 2 == 0 { "ascii" } else { "nerd" },
+            units: units(n),
+            location: weathrz.config.Location { latitude: -6.2, longitude: 106.8167, city: place(n), hide: n % 7 == 3 },
+        }
+        let shown = weathrz.line.Reading { weather: reading(n), age_secs: age(n) }
+        out.push("${weathrz.line.compose(shown, config, greeting(n))}\n")
+    }
+    for entry in weathrz.weather.CONDITIONS {
+        let shown = weathrz.line.Reading { weather: weathrz.line.simulated(entry.0, false) }
+        for icons in ["ascii", "nerd"] {
+            out.push("${weathrz.line.compose(shown, weathrz.config.Config { icons: icons.clone() }, .None)}\n")
+        }
+    }
+    out
+}
+
+/// Every `--json` text, each with a line break after it.
+pub fn json_table() -> str {
+    let out = ""
+    let start = weathrz.time.Civil.of(2026, 10, 23, 14, 20)
+    for n in 0..READINGS {
+        let weather = reading(n)
+        let sun: Option<weathrz.details.SunTimes> = if weather.sun.rise is .Some(rise) && weather.sun.set is .Some(set) {
+            .Some(weathrz.details.SunTimes { rise, set, daylight_minutes: 0 })
+        } else {
+            .None
+        }
+        let sky = weathrz.line.Sky {
+            now: start.plus(n.to_i64() * 7 * weathrz.time.MINUTE), sun, moon_phase: n.to_f64() * 0.0347 % 1.0,
+        }
+        let location = weathrz.config.Location { latitude: -6.2, longitude: 106.8167, city: place(n), hide: n % 7 == 3 }
+        let day: Option<str> = if greeting(n) is .Some(shown) { .Some(shown.text.clone()) } else { .None }
+        out.push("${weathrz.line.json(weathrz.line.Reading { weather, age_secs: age(n) }, location, sky, day)}\n")
+    }
+    out
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let table = if std.sys.Env.arg(0) == .Some("json") { json_table() } else { line_table() }
+        std.sys.Stdio.write_out(std.bytes.of_str(table))?
+    }
+}

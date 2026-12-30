@@ -1,0 +1,152 @@
+namespace weathrz.line
+
+const FORECAST: str = "{\"utc_offset_seconds\": 25200, \"current\": {\"time\": \"2026-10-21T11:40\", \"temperature_2m\": 31.0, \"relative_humidity_2m\": 60.0, \"apparent_temperature\": 36.0, \"is_day\": 1.0, \"precipitation\": 0.0, \"weather_code\": 0, \"wind_speed_10m\": 2.0, \"wind_direction_10m\": 0.0}}"
+
+/// Never answers, and checks the time limits it is given.
+priv layer Limits: weathrz.http.Http {
+    fn fetch(req: weathrz.http.Request) -> weathrz.http.Response fails { weathrz.http.Error } {
+        assert req.connect_secs == 8 && req.timeout_secs == 8
+        fail .Timeout
+    }
+}
+
+priv fn jakarta() -> weathrz.config.Config {
+    weathrz.config.Config { location: weathrz.config.Location { latitude: -6.2, longitude: 106.8, auto: false, city: .Some("Jakarta") } }
+}
+
+priv fn reading() -> weathrz.weather.WeatherData {
+    weathrz.weather.WeatherData {
+        condition: .Clear, temperature: 31.0, precipitation: 0.0, wind_speed: 2.0, wind_direction: 0.0,
+        sun: weathrz.weather.CelestialEvents {}, humidity: .Some(60.0), timestamp: "2026-10-21T11:40", feels_like: .Some(36.0),
+        outlook: [weathrz.weather.HourPoint { time: "2026-10-21T12:00", probability: .Some(50), code: 61, precipitation: 1.0 }],
+    }
+}
+
+/// What `fetch` answers when the last reading was saved `age_secs` ago and `status` is the server's.
+priv fn after(age_secs: Option<u64>, status: u64) -> Result<Reading, str> {
+    provide {
+        std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test,
+        weathrz.http.Http.Canned([("api.open-meteo.com", status, FORECAST)]),
+    } {
+        std.sys.Env.Test.set("HOME", "/home/me")
+        if age_secs is .Some(age) {
+            weathrz.cache.save_weather(reading(), -6.2, 106.8, .OpenMeteo)
+            std.sys.Clock.sleep(std.time.seconds(age.to_i64()))
+        }
+        fetch(jakarta())
+    }
+}
+
+test "simulated weather" {
+    let snow = simulated(.Snow, false)
+    assert snow.temperature == -3.0 && snow.precipitation == 0.0 && snow.sun.is_day
+    let storm = simulated(.Thunderstorm, true)
+    assert storm.temperature == 20.0 && storm.precipitation == 2.5 && storm.wind_speed == 12.5 && !storm.sun.is_day
+}
+
+priv fn with_icons(icons: str) -> weathrz.config.Config { weathrz.config.Config { icons: icons.clone(), ..jakarta() } }
+
+/// The same reading without the hours ahead.
+priv fn now_only() -> Reading { Reading { weather: weathrz.weather.WeatherData { outlook: [], ..reading() } } }
+
+test "the line joins the bar without separators or hints" {
+    let nerd = compose(now_only(), with_icons("nerd"), .None)
+    assert nerd.starts_with("\u{e30d} Clear  \u{e350} 31.0°C (feels 36°)")
+    assert nerd.ends_with("\u{f041} Jakarta")
+    let ascii = compose(now_only(), with_icons("ascii"), .None)
+    assert ascii.starts_with("Weather: Clear | Temp: 31.0°C (feels 36°)")
+    assert !ascii.contains("quit")
+}
+
+test "a simulated line shows the simulated weather" {
+    let line = compose(Reading { weather: simulated(.Snow, false) }, with_icons("ascii"), .None)
+    assert line.starts_with("Weather: Snow | Temp: -3.0°C")
+    assert weathrz.weather.WeatherCondition.parse("sleet-storm") is .Err(_)
+}
+
+test "a greeting leads and an old reading says its age" {
+    let greeting: Option<weathrz.hud.Greeting> =
+        .Some(weathrz.hud.Greeting { icon: 0xf023b, text: "Happy 81st Independence Day, Indonesia", short: .None })
+    let line = compose(Reading { age_secs: .Some(7300), ..now_only() }, with_icons("nerd"), greeting)
+    assert line.starts_with("\u{f023b} Happy 81st")
+    assert line.ends_with("  2 h ago")
+    let fresh = compose(Reading { age_secs: .Some(30), ..now_only() }, with_icons("ascii"), greeting)
+    assert fresh.starts_with("Happy 81st Independence Day, Indonesia | Weather")
+    assert !fresh.contains("ago")
+}
+
+test "ages in words" {
+    assert age_words(660) == "11 min"
+    assert age_words(3599) == "59 min"
+    assert age_words(7300) == "2 h"
+}
+
+test "a recent reading is used as it is" {
+    assert after(.Some(599), 500) == .Ok(Reading { weather: reading() })
+}
+
+test "an older one is replaced" {
+    assert after(.Some(601), 200) is .Ok(got) && got.age_secs is .None && got.weather.outlook.is_empty()
+    assert after(.None, 200) is .Ok(got) && got.weather.temperature == 31.0
+}
+
+test "offline the last reading comes with its age, and without hours that have passed" {
+    assert after(.Some(700), 500) == .Ok(Reading { weather: reading(), age_secs: .Some(700) })
+    assert after(.Some(7300), 500) == .Ok(Reading { weather: without_old_outlook(reading(), 7300), age_secs: .Some(7300) })
+    assert without_old_outlook(reading(), 7300).outlook.is_empty()
+    assert after(.None, 500) == .Err("weathrz: offline, and no saved reading from the last 48 h")
+    assert after(.Some(200_000), 500) is .Err(_)
+}
+
+test "no request takes longer than a status bar can wait" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, Limits } {
+        assert fetch(jakarta()) is .Err(_)
+    }
+}
+
+test "a missing key of the Met Office is said, not hidden behind offline" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, weathrz.http.Http.Canned([]) } {
+        let config = jakarta()
+        config.provider = .MetOffice
+        assert fetch(config) is .Err(message) && message.starts_with("weathrz: invalid API Key")
+    }
+}
+
+const JSON_SKY: Sky = Sky {
+    now: weathrz.time.Civil { ms: 1_792_765_200_000 },
+    sun: .Some(weathrz.details.SunTimes {
+        rise: weathrz.time.Tod { secs: 20_880 }, set: weathrz.time.Tod { secs: 64_320 }, daylight_minutes: 724,
+    }),
+    moon_phase: 0.37,
+}
+
+test "the JSON keeps its metric keys whatever the display units" {
+    assert JSON_SKY.now == weathrz.time.Civil.of(2026, 10, 23, 14, 20)
+    let hours: Vec<weathrz.weather.HourPoint> = []
+    for hour in 14..23u64 {
+        hours.push(weathrz.weather.HourPoint { time: "2026-10-23T$hour:00", probability: .Some(50), code: 80, precipitation: 0.8 })
+    }
+    let weather = weathrz.weather.WeatherData { wind_speed: 10.0 / 3.6, wind_direction: 225.0, outlook: hours, ..reading() }
+    let value = std.json.Value.parse(json(Reading { weather }, jakarta().location, JSON_SKY, .None))?
+    assert value.get("wind_kmh")?.as_f64() == .Some(10.0)
+    assert value.get("wind_from")?.as_str() == .Some("SW")
+    assert value.get("sunrise")?.as_str() == .Some("05:48")
+    assert value.get("moon")?.as_str() == .Some("waxing gibbous")
+    assert value.get("hours")?.at(0)?.get("from")?.as_str() == .Some("2026-10-23T14:00")
+    assert value.get("hours")?.len() == 6
+}
+
+test "one shot, from the flags to the text" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, weathrz.http.Http.Canned([]) } {
+        let settings = weathrz.events.EventSettings.in_country("ID")
+        let clock = weathrz.clock.Clock.fake(weathrz.time.Civil.of(2026, 10, 31, 20, 0), 25_200)
+        let line = weathrz.cli.parse(["--line", "--simulate", "snow"])
+        assert line is .Ok(cli) && one_shot(cli, jakarta(), settings, clock) is .Ok(text)
+            && text.starts_with("Happy Halloween") && text.contains(" | Weather: Snow | ")
+        let data = weathrz.cli.parse(["--json", "--simulate", "rain", "--night"])
+        assert data is .Ok(cli) && one_shot(cli, jakarta(), settings, clock) is .Ok(text)
+            && text.starts_with("{\n  \"place\": \"Jakarta\",\n") && text.contains("\"is_day\": false")
+        let offline = weathrz.cli.parse(["--line"])
+        assert offline is .Ok(cli) && one_shot(cli, jakarta(), settings, clock) is .Err(message) && message.contains("offline")
+    }
+}

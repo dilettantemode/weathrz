@@ -1,0 +1,378 @@
+namespace weathrz.theme
+
+priv fn rgb(r: u8, g: u8, b: u8) -> weathrz.render.Color { .Rgb { r, g, b } }
+
+priv fn slot(colors: ElementColors, name: str) -> weathrz.render.Color {
+    let index = slot_index(name)
+    assert index is .Some(_)
+    colors.palette[index ?? 0]
+}
+
+/// The theme `id` with one user file, `id.toml`, in the themes directory.
+priv fn with_file(id: str, source: str) -> ResolvedTheme fails { std.sys.IoError } {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/themes")?
+        std.sys.write_text("/themes/$id.toml", source)?
+        resolve(id, .Some("/themes"))
+    }
+}
+
+priv fn warned(theme: ResolvedTheme, part: str) -> bool {
+    for warning in theme.warnings { if warning.contains(part) { return true } }
+    false
+}
+
+priv fn classic_day() -> ElementColors {
+    ElementColors {
+        roof: .DarkRed,
+        wood: rgb(210, 180, 140),
+        door: rgb(139, 69, 19),
+        window: .Cyan,
+        trim: .DarkGrey,
+        path: .Reset,
+        grass: .Green,
+        grass_alt: .DarkGreen,
+        soil: rgb(101, 67, 33),
+        flowers: [.Magenta, .Red, .Cyan, .Yellow],
+        tree: .DarkGreen,
+        fence: .White,
+        mailbox: .Blue,
+        sun: .Yellow,
+        moon: .White,
+        shooting_star: .White,
+        birds: .Yellow,
+        stars: [.White, .DarkGrey],
+        clouds: [.White, .Grey, .DarkGrey],
+        rain_near: [.Cyan, .White, .Cyan, .White],
+        rain_far: .DarkGrey,
+        rain_splash: .White,
+        snow: [.White, .DarkGrey],
+        fog: [.Grey, .DarkGrey, rgb(120, 120, 120)],
+        lightning: [.White, .Yellow],
+        fireflies: [.Yellow, rgb(200, 255, 100), rgb(150, 200, 80), .DarkGrey],
+        airplane: [.Cyan, .Blue, .DarkGrey, .Grey, .White],
+        smoke: [.White, .Grey, .DarkGrey],
+        leaves: [
+            rgb(255, 165, 0),
+            rgb(218, 165, 32),
+            rgb(184, 134, 11),
+            rgb(205, 92, 92),
+            rgb(160, 82, 45),
+            rgb(139, 69, 19),
+        ],
+        pumpkin: [rgb(255, 165, 0), .Yellow, .Green],
+        bats: .Grey,
+        hud_greeting: rgb(255, 165, 0),
+        witch: [.Magenta, rgb(210, 180, 140), rgb(255, 165, 0)],
+        hud_humidity: .Cyan,
+        aqi: [.Green, .Yellow, rgb(255, 165, 0), .Red, .Magenta, rgb(139, 69, 19)],
+        hud: .Cyan,
+        hud_condition: .Cyan,
+        hud_temp: .Yellow,
+        hud_wind: .Cyan,
+        hud_precip: .Blue,
+        hud_location: .Grey,
+        hud_offline: .Red,
+        attribution: .DarkGrey,
+        palette: [
+            .White,
+            .Grey,
+            .DarkGrey,
+            .Red,
+            rgb(255, 165, 0),
+            .Yellow,
+            .Green,
+            .DarkGreen,
+            .Cyan,
+            .Blue,
+            .DarkBlue,
+            .Magenta,
+            rgb(139, 69, 19),
+            rgb(101, 67, 33),
+            rgb(210, 180, 140),
+        ],
+    }
+}
+
+priv fn classic_night() -> ElementColors {
+    ElementColors {
+        roof: .DarkMagenta,
+        wood: rgb(100, 70, 50),
+        door: rgb(80, 40, 10),
+        window: .Yellow,
+        grass: .DarkGreen,
+        grass_alt: rgb(0, 50, 0),
+        soil: rgb(60, 40, 20),
+        flowers: [.DarkMagenta, .DarkRed, .Blue, .DarkYellow],
+        tree: rgb(0, 50, 0),
+        fence: .Grey,
+        mailbox: .DarkBlue,
+        ..classic_day()
+    }
+}
+
+test "the default theme resolves without warnings" {
+    provide { std.sys.MemFs } {
+        let theme = resolve("default", .None)
+        assert theme.id == "default"
+        assert theme.warnings.is_empty()
+        assert theme.colors == default_colors()
+    }
+}
+
+test "the default day keeps the classic colours" {
+    assert default_colors().day == classic_day()
+}
+
+test "the default night keeps the classic colours" {
+    assert default_colors().night == classic_night()
+}
+
+test "an unknown theme falls back to the default" {
+    provide { std.sys.MemFs } {
+        let theme = resolve("no-such-theme", .None)
+        assert theme.id == "default"
+        assert theme.colors == default_colors()
+        assert theme.warnings == ["theme 'no-such-theme' not found; using 'default'"]
+    }
+}
+
+test "invalid ids never touch the file system" {
+    let evil = "[day.elements]\nroof = \"#010203\"\n"
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/root/themes/evil")?
+        std.sys.write_text("/root/evil.toml", evil)?
+        std.sys.write_text("/root/themes/evil.toml", evil)?
+        for raw in ["../evil", "evil/../evil", "Tokyo", "", "a b", "évil"] {
+            let theme = resolve(raw, .Some("/root/themes"))
+            assert theme.id == "default"
+            assert theme.colors.day.roof == .DarkRed
+            assert theme.warnings
+                == ["theme id '$raw' is invalid (use lowercase letters, digits and '-'); using 'default'"]
+        }
+    }
+}
+
+test "night flowers are dimmed and rain brightens with intensity" {
+    let colors = builtin("tokyo-night")
+    let night = colors.night
+    assert night.flowers == [
+        dim(slot(night, "magenta")), dim(slot(night, "red")), dim(slot(night, "blue")), dim(slot(night, "orange")),
+    ]
+    let day = colors.day
+    assert day.rain_near == [slot(day, "muted"), slot(day, "blue"), slot(day, "cyan"), slot(day, "fg")]
+}
+
+test "dim: takes slots and plain colours" {
+    let theme = with_file("dusky", """
+        name = "Dusky"
+        [day.elements]
+        roof = "dim:#c86432"
+        mailbox = "dim:red"
+        door = "dim:nope"
+        fence = "dim:dim:#c86432"
+        wood = "dim:dim:red"
+        """)?
+    assert theme.colors.day.roof == rgb(110, 55, 28)
+    assert theme.colors.day.mailbox == dim(slot(theme.colors.day, "red"))
+    let what = "is not a colour, slot name or dim:<colour>; ignored"
+    assert theme.warnings.contains("/themes/dusky.toml: 'day.elements.door' = \"dim:nope\" $what")
+    assert theme.warnings.contains("/themes/dusky.toml: 'day.elements.fence' = \"dim:dim:#c86432\" $what")
+    assert theme.warnings.contains("/themes/dusky.toml: 'day.elements.wood' = \"dim:dim:red\" $what")
+}
+
+test "a user file lies over the built-in theme" {
+    let theme = with_file("default", "[day.elements]\nroof = \"#010203\"\n")?
+    assert theme.warnings.is_empty()
+    assert theme.colors.day.roof == rgb(1, 2, 3)
+    assert theme.colors.day.door == classic_day().door
+    assert theme.colors.night.roof == classic_night().roof
+}
+
+test "a new user theme takes missing slots from the default" {
+    let theme = with_file("mine", "name = \"Mine\"\n[day]\nred = \"#ff0000\"\n")?
+    assert theme.id == "mine"
+    assert theme.colors.day.roof == rgb(255, 0, 0)
+    assert theme.colors.day.fence == .White
+    let slots = "fg, muted, subtle, orange, yellow, green, green_dark, cyan, blue, blue_dark, magenta, brown, brown_dark, tan"
+    assert theme.warnings == ["theme does not set colour slots $slots; using the default theme's values"]
+}
+
+test "the night inherits the day's slots and applies its own" {
+    let source = "[day]\n"
+    for name in SLOT_NAMES {
+        let value = match name { "yellow" => "#222222", "green_dark" => "#333333", _ => "#111111" }
+        source.push("$name = \"$value\"\n")
+    }
+    source.push("[night]\ngreen_dark = \"#444444\"\n")
+    let theme = with_file("dusk", source)?
+    assert theme.warnings.is_empty()
+    assert theme.colors.day.window == rgb(0x11, 0x11, 0x11)
+    assert theme.colors.night.window == rgb(0x22, 0x22, 0x22)
+    assert theme.colors.day.tree == rgb(0x33, 0x33, 0x33)
+    assert theme.colors.night.tree == rgb(0x44, 0x44, 0x44)
+}
+
+test "a user file that isn't TOML is skipped" {
+    let theme = with_file("default", "[day.elements\nroof = ")?
+    assert theme.colors == default_colors()
+    assert warned(theme, "/themes/default.toml: invalid TOML, ignoring file: TOML parse error at line 1, column 14\n")
+    assert warned(theme, "\n  |\n1 | [day.elements\n  |              ^\n")
+}
+
+test "bad values keep what was there" {
+    let theme = with_file("default", """
+        [day]
+        fg = "white"
+        sparkle = "#ffffff"
+        [day.elements]
+        roof = "#zzzzzz"
+        chimney = "#ffffff"
+        window = "nope"
+        """)?
+    assert theme.colors == default_colors()
+    let what = "is not a colour, slot name or dim:<colour>; ignored"
+    assert theme.warnings == [
+        "/themes/default.toml: unknown element 'day.elements.chimney' ignored",
+        "/themes/default.toml: 'day.elements.roof' = \"#zzzzzz\" $what",
+        "/themes/default.toml: 'day.elements.window' = \"nope\" $what",
+        "/themes/default.toml: 'day.fg' = \"white\" is not a colour (use \"#rrggbb\", \"ansi:<name>\" or \"default\")",
+        "/themes/default.toml: unknown colour slot 'day.sparkle' ignored",
+    ]
+}
+
+test "keys of the wrong kind are named" {
+    let theme = with_file("default", "name = 3\nnight = 1\n[day]\nelements = []\nred = 7\n[extra]\n")?
+    assert theme.colors == default_colors()
+    assert theme.warnings == [
+        "/themes/default.toml: 'day.elements' must be a table",
+        "/themes/default.toml: 'day.red' = 7 is not a colour (use \"#rrggbb\", \"ansi:<name>\" or \"default\")",
+        "/themes/default.toml: unknown key 'extra' ignored",
+        "/themes/default.toml: unknown key 'name' ignored",
+        "/themes/default.toml: unknown key 'night' ignored",
+    ]
+}
+
+test "shade lists are padded or cut and single values repeat" {
+    let theme = with_file("default", """
+        [day.elements]
+        stars = ["#010101"]
+        smoke = ["#010101", "#020202", "#030303", "#040404"]
+        fog = "#050505"
+        snow = []
+        """)?
+    assert theme.colors.day.stars == [rgb(1, 1, 1), rgb(1, 1, 1)]
+    assert theme.colors.day.smoke == [rgb(1, 1, 1), rgb(2, 2, 2), rgb(3, 3, 3)]
+    assert theme.colors.day.fog == [rgb(5, 5, 5), rgb(5, 5, 5), rgb(5, 5, 5)]
+    assert theme.warnings == [
+        "/themes/default.toml: 'day.elements.smoke' needs 3 colours, got 4; adjusted",
+        "/themes/default.toml: 'day.elements.snow' is an empty list; ignored",
+        "/themes/default.toml: 'day.elements.stars' needs 2 colours, got 1; adjusted",
+    ]
+}
+
+test "a file that can't be read is named with the reason" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/themes")?
+        std.sys.Fs.write("/themes/default.toml", [0xff, 0xfe])?
+        let theme = resolve("default", .Some("/themes"))
+        assert theme.warnings
+            == ["/themes/default.toml: cannot read (stream did not contain valid UTF-8); ignoring file"]
+    }
+    assert io_reason(.Denied) == "Permission denied (os error 13)"
+}
+
+test "every built-in theme resolves cleanly" {
+    provide { std.sys.MemFs } {
+        for entry in BUILTIN {
+            let theme = resolve(entry.0, .None)
+            assert theme.id == entry.0
+            assert theme.warnings.is_empty()
+        }
+    }
+}
+
+test "built-in themes are distinct" {
+    let all = BUILTIN.to_vec().map { entry => builtin(entry.0) }
+    for i in 0..all.len() {
+        for j in i + 1..all.len() { assert all[i] != all[j] }
+    }
+}
+
+priv fn all_colors(c: ElementColors) -> Vec<weathrz.render.Color> {
+    let out: Vec<weathrz.render.Color> = [
+        c.roof, c.wood, c.door, c.window, c.trim, c.path, c.grass, c.grass_alt, c.soil, c.tree, c.fence,
+        c.mailbox, c.sun, c.moon, c.shooting_star, c.birds, c.rain_far, c.rain_splash, c.bats, c.hud_greeting,
+        c.hud_humidity, c.hud, c.hud_condition, c.hud_temp, c.hud_wind, c.hud_precip, c.hud_location,
+        c.hud_offline, c.attribution,
+    ]
+    for shade in c.flowers { out.push(shade) }
+    for shade in c.stars { out.push(shade) }
+    for shade in c.clouds { out.push(shade) }
+    for shade in c.rain_near { out.push(shade) }
+    for shade in c.snow { out.push(shade) }
+    for shade in c.fog { out.push(shade) }
+    for shade in c.lightning { out.push(shade) }
+    for shade in c.fireflies { out.push(shade) }
+    for shade in c.airplane { out.push(shade) }
+    for shade in c.smoke { out.push(shade) }
+    for shade in c.leaves { out.push(shade) }
+    for shade in c.pumpkin { out.push(shade) }
+    for shade in c.witch { out.push(shade) }
+    for shade in c.aqi { out.push(shade) }
+    for shade in c.palette { out.push(shade) }
+    out
+}
+
+test "the terminal theme uses only the terminal's colours" {
+    let colors = builtin("terminal")
+    for color in all_colors(colors.day) { assert !(color is .Rgb { .. }) }
+    for color in all_colors(colors.night) { assert !(color is .Rgb { .. }) }
+}
+
+test "tokyo-night uses the official palette" {
+    let colors = builtin("tokyo-night")
+    assert colors.day.roof == rgb(0xf7, 0x76, 0x8e)
+    assert colors.day.window == rgb(0x7d, 0xcf, 0xff)
+    assert colors.night.roof == rgb(0xbb, 0x9a, 0xf7)
+    assert colors.night.tree == rgb(0x48, 0x5a, 0x3e)
+}
+
+test "Halloween elements follow each palette" {
+    let classic = default_colors()
+    assert classic.day.pumpkin == [rgb(0xff, 0xa5, 0x00), .Yellow, .Green]
+    assert classic.night.bats == .Grey
+    assert classic.day.hud_greeting == rgb(0xff, 0xa5, 0x00)
+    let tokyo = builtin("tokyo-night")
+    assert tokyo.night.pumpkin[0] == rgb(0xff, 0x9e, 0x64)
+    assert tokyo.night.hud_greeting == rgb(0xff, 0x9e, 0x64)
+}
+
+test "the witch follows the palette" {
+    assert default_colors().night.witch == [.Magenta, rgb(0xd2, 0xb4, 0x8c), rgb(0xff, 0xa5, 0x00)]
+}
+
+test "air quality bands have six distinct colours in every theme" {
+    for entry in BUILTIN {
+        let colors = builtin(entry.0)
+        for half in [colors.day, colors.night] {
+            for i in 0..6u64 {
+                for j in i + 1..6 { assert half.aqi[i] != half.aqi[j] }
+            }
+        }
+    }
+    assert default_colors().day.hud_humidity == .Cyan
+}
+
+test "the palette follows the slot order day and night" {
+    let tokyo = builtin("tokyo-night")
+    assert slot(tokyo.day, "green") == rgb(0x9e, 0xce, 0x6a)
+    assert slot(tokyo.night, "green") == rgb(0x70, 0x8f, 0x52)
+    assert slot(tokyo.day, "tan") == rgb(0xd5, 0xb8, 0x99)
+    assert slot(tokyo.night, "red") == rgb(0xf7, 0x76, 0x8e)
+    for entry in BUILTIN {
+        let colors = builtin(entry.0)
+        for color in colors.day.palette { assert color != .Reset }
+        for color in colors.night.palette { assert color != .Reset }
+    }
+}

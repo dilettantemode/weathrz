@@ -1,0 +1,107 @@
+/// What time it is: the real time, or a preview time that runs forward from a chosen start.
+namespace weathrz.clock
+
+const WEEK_SECS: i64 = 604_800
+const WEEKS_BEHIND: i64 = 60
+const WEEKS_AHEAD: i64 = 160
+
+/// From `at` on, in seconds since 1970, local clocks run `offset_secs` ahead of UTC.
+@derive(Copy, Eq)
+pub struct ZoneChange { pub at: i64, pub offset_secs: i64 }
+
+/// The local time zone over the years around one moment, read once so that everything after is
+/// a pure function of the time. The first and last offsets carry on for ever.
+@derive(Eq)
+pub struct Zone { pub changes: Vec<ZoneChange> }
+
+pub fn Zone.fixed(offset_secs: i64) -> Zone { Zone { changes: [ZoneChange { at: 0, offset_secs }] } }
+
+pub fn Zone.read(around: weathrz.time.Utc) -> Zone needs { std.sys.Clock } {
+    let week = around.seconds() - WEEKS_BEHIND * WEEK_SECS
+    let changes: Vec<ZoneChange> = [ZoneChange { at: week, offset_secs: system_offset(week) }]
+    for _ in 0..WEEKS_BEHIND + WEEKS_AHEAD {
+        let before = changes[changes.len() - 1].offset_secs
+        let after = system_offset(week + WEEK_SECS)
+        if after != before { changes.push(ZoneChange { at: change_between(week, week + WEEK_SECS, before), offset_secs: after }) }
+        week += WEEK_SECS
+    }
+    Zone { changes }
+}
+
+/// The first second in the span whose offset is no longer `before`.
+priv fn change_between(from: i64, to: i64, before: i64) -> i64 needs { std.sys.Clock } {
+    let low = from
+    let high = to
+    while high - low > 1 {
+        let middle = low + (high - low) / 2
+        if system_offset(middle) == before { low = middle } else { high = middle }
+    }
+    high
+}
+
+/// The offset at that second, or UTC when the system does not know its zone.
+priv fn system_offset(secs: i64) -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.zone_offset(std.time.Timestamp { ns: secs * 1_000_000_000 }) ?? 0
+}
+
+pub fn Zone.offset_at_utc(z: Zone, secs: i64) -> i64 {
+    let offset = z.changes[0].offset_secs
+    for change in z.changes { if change.at <= secs { offset = change.offset_secs } }
+    offset
+}
+
+/// The offset when local clocks show `local`. An hour that happens twice counts as the first
+/// time; an hour that is skipped is read as if the clock were on UTC.
+pub fn Zone.offset_at(z: Zone, local: weathrz.time.Civil) -> i64 {
+    let shown = local.seconds()
+    let first: Option<i64> = .None
+    for change in z.changes {
+        let offset = change.offset_secs
+        if z.offset_at_utc(shown - offset) == offset && offset > (first ?? std.i64.MIN) { first = .Some(offset) }
+    }
+    first ?? z.offset_at_utc(shown)
+}
+
+@derive(Copy, Eq)
+pub enum Clock {
+    Real
+    /// Showed `start` when the system clock read `started_ns`.
+    Fake { start: weathrz.time.Civil, started_ns: u64, offset_secs: i64 }
+}
+
+pub fn Clock.fake(start: weathrz.time.Civil, offset_secs: i64) -> Clock needs { std.sys.Clock } {
+    .Fake { start, started_ns: std.sys.Clock.now(), offset_secs }
+}
+
+/// The local time.
+pub fn Clock.now(c: Clock) -> weathrz.time.Civil needs { std.sys.Clock } {
+    match c {
+        .Real => {
+            let now = weathrz.time.Utc.now()
+            now.to_civil(system_offset(now.seconds()))
+        }
+        .Fake { start, started_ns, .. } =>
+            start.plus((weathrz.util.less64(std.sys.Clock.now(), started_ns) / 1_000_000).to_i64())
+    }
+}
+
+pub fn Clock.now_utc(c: Clock) -> weathrz.time.Utc needs { std.sys.Clock } {
+    match c {
+        .Real => weathrz.time.Utc.now()
+        .Fake { offset_secs, .. } => c.now().to_utc(offset_secs)
+    }
+}
+
+pub fn Clock.is_fake(c: Clock) -> bool { c is .Fake { .. } }
+
+/// Reads `--date`: a day keeps the time of `now`, a day with `THH:MM` has its own.
+pub fn parse_date_arg(input: str, now: weathrz.time.Civil) -> Result<weathrz.time.Civil, str> {
+    let refused = "invalid --date '$input': use YYYY-MM-DD or YYYY-MM-DDTHH:MM"
+    let parts = input.trim().split("T")
+    let .Some(date) = weathrz.time.parse_day(parts[0]) else { return .Err(refused) }
+    let midnight = weathrz.time.Civil.at(date, 0, 0, 0)
+    if parts.len() == 1 { return .Ok(midnight.plus(weathrz.util.mod_floor(now.ms, weathrz.time.DAY))) }
+    if parts.len() != 2 || parts[1].count(":") != 1 { return .Err(refused) }
+    let .Some(tod) = weathrz.time.Tod.parse(parts[1]) else { return .Err(refused) }
+    .Ok(midnight.plus(tod.secs.to_i64() * weathrz.time.SECOND))
+}

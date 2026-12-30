@@ -1,0 +1,31 @@
+namespace weathrz.animation
+
+priv fn envelope_of(rows: Vec<str>) -> Envelope {
+    find_envelope(rows.map { row => weathrz.util.chars(row) }, solid_cells(rows))
+}
+
+test "the envelope is the biggest bag and leaves the fins out" {
+    let bag = envelope_of([
+        "     _..--=--..._",
+        "  .-'            '-.  .-.",
+        " /.'              '.\\/  /",
+        "|=-                -=| (",
+        " \\'.              .'/\\  \\",
+        "  '-.,_____ _____.-'  '-'",
+        "       [_____]=8",
+    ])
+    // The top line stays on the sky.
+    assert bag.spans[0] == .None
+    assert bag.spans[1] == .Some((2, 19))
+    assert bag.spans[3] == .Some((0, 21))
+    assert bag.spans[5] == .Some((2, 19))
+    // The gondola.
+    assert bag.spans[6] == .Some((7, 15))
+    assert bag.stripe == .Some(3)
+}
+
+test "a drawing with no hollow has no envelope" {
+    let bag = envelope_of(["<==>", "=[]="])
+    assert bag.spans == [.None, .None]
+    assert bag.stripe == .None
+}

@@ -1,0 +1,233 @@
+/// The original app's recorded holidays, sun and moon, worked out again by this app.
+/// `TABLE=easter blood run --release weathrz.golden.calendar.main` prints one for a diff.
+namespace weathrz.golden.calendar
+
+const BUSY_HOURS: [(u32, u32); 8] = [(0, 0), (5, 30), (9, 0), (12, 0), (17, 59), (18, 40), (21, 0), (23, 59)]
+const TWICE_A_DAY: [(u32, u32); 2] = [(12, 0), (20, 0)]
+const LISTED_AT: [(i32, u32, u32, u32, u32); 4] =
+    [(2026, 1, 1, 0, 0), (2026, 6, 15, 13, 30), (2027, 12, 31, 23, 0), (2030, 3, 1, 9, 0)]
+
+/// Places whose sunset starts a holiday: country, latitude, longitude, hours ahead of UTC.
+const SUNSETS: [(str, f64, f64, i64); 9] = [
+    ("ID", -6.2, 106.8, 7), ("ID", -8.65, 115.2, 8), ("ID", 5.55, 95.3, 7), ("TR", 41.0, 28.98, 3), ("EG", 30.05, 31.25, 2),
+    ("BD", 23.8, 90.4, 6), ("PK", 24.86, 67.0, 5), ("NG", 9.07, 7.4, 1), ("ID", 69.6, 18.9, 1),
+]
+const PLACES: [(f64, f64); 14] = [
+    (-6.2, 106.8), (52.52, 13.4), (0.0, 0.0), (69.6, 18.9), (-54.8, -68.3), (40.7, -74.0), (35.7, 139.7), (-33.9, 151.2),
+    (90.0, 0.0), (-90.0, 0.0), (23.4, 179.9), (64.1, -21.9), (12.5, -180.0), (78.2, 15.6),
+]
+const MOMENTS: [(i32, u32, u32, u32, u32); 7] = [
+    (1999, 12, 31, 23, 59), (2026, 3, 20, 14, 46), (2026, 6, 21, 8, 24), (2026, 8, 12, 17, 46), (2027, 2, 20, 23, 24),
+    (2099, 7, 4, 0, 0), (1950, 1, 1, 12, 0),
+]
+
+/// The table of this name, one record a line. `events/ID`, `events_later/ID` and `listing/ID` are those of a country.
+pub fn table(name: str) -> str {
+    match name {
+        "easter" => easter()
+        "catalogue" => catalogue()
+        "next_occurrence" => next_occurrence()
+        "events_sunset" => events_sunset()
+        "countries" => countries()
+        "astro_places" => astro_places()
+        "astro_moments" => astro_moments()
+        "lunations" => lunations()
+        "sun_reaches" => sun_reaches()
+        _ => {
+            let std.text.Pair { before: kind, after: code } = name.split_once("/") catch { _ => return "" }
+            if kind == "events" {
+                return walk(settings(code), weathrz.time.Civil.of(2026, 1, 1, 0, 0), 1096, BUSY_HOURS)
+            }
+            if kind == "events_later" {
+                return walk(settings(code), weathrz.time.Civil.of(2029, 1, 1, 0, 0), 2191, TWICE_A_DAY)
+            }
+            if kind == "listing" { listing(settings(code)) } else { "" }
+        }
+    }
+}
+
+priv fn settings(code: str) -> weathrz.events.EventSettings {
+    if code == "none" { weathrz.events.EventSettings.new() } else { weathrz.events.EventSettings.in_country(code) }
+}
+
+priv fn moment(at: (i32, u32, u32, u32, u32)) -> weathrz.time.Civil { weathrz.time.Civil.of(at.0, at.1, at.2, at.3, at.4) }
+
+priv fn stamp(at: weathrz.time.Utc) -> str { "${at.to_civil(0)}" }
+
+priv fn stamp_or(at: Option<weathrz.time.Utc>) -> str { if at is .Some(at) { stamp(at) } else { "-" } }
+
+/// A number that always shows a decimal, as the record writes it.
+priv fn real(x: f64) -> str {
+    let text = weathrz.util.plain(x)
+    if text.contains(".") { text } else { "$text.0" }
+}
+
+priv fn real_or(x: Option<f64>) -> str { if x is .Some(x) { real(x) } else { "-" } }
+
+/// The holidays of a moment: their ids, every greeting with its short form, the one on show, and
+/// the minutes since Lunar New Year's Eve.
+priv fn resolved(now: weathrz.time.Civil, settings: weathrz.events.EventSettings) -> str {
+    let active = weathrz.events.resolve(now, settings)
+    let ids: Vec<str> = []
+    for event in active.events { ids.push(event.def.id.clone()) }
+    let greetings: Vec<str> = []
+    for g in active.greetings() { greetings.push("${g.text}=${weathrz.events.short_greeting(g.def, g.text) ?? "-"}") }
+    let on_show = if active.greeting() is .Some(g) { "${g.def.id}=${g.text}" } else { "-" }
+    let eve = if active.since_lunar_new_year_eve() is .Some(ms) { "${ms / weathrz.time.MINUTE}" } else { "-" }
+    "${weathrz.util.join(ids, ",")}\t${weathrz.util.join(greetings, "|")}\t$on_show\t$eve"
+}
+
+/// The holidays at these hours of so many days, written when they change.
+priv fn walk(settings: weathrz.events.EventSettings, from: weathrz.time.Civil, days: i64, hours: [(u32, u32)]) -> str {
+    let out = ""
+    let last = "?"
+    for day in 0..days {
+        for (hour, minute) in hours {
+            let now = from.plus(day * weathrz.time.DAY + hour.to_i64() * weathrz.time.HOUR + minute.to_i64() * weathrz.time.MINUTE)
+            let line = resolved(now, settings)
+            if line != last {
+                let at = "$now"
+                out.push("${at[..16]}\t$line\n")
+                last = line
+            }
+        }
+    }
+    out
+}
+
+priv fn events_sunset() -> str {
+    let quarters: Vec<(u32, u32)> = []
+    for n in 60..84u32 { quarters.push((n / 4, n % 4 * 15)) }
+    let out = ""
+    for (code, latitude, longitude, hours) in SUNSETS {
+        let settings = settings(code)
+        settings.place = .Some(weathrz.events.Place { latitude, longitude })
+        settings.zone = weathrz.clock.Zone.fixed(hours * 3600)
+        out.push("## country=$code place=${weathrz.util.plain(latitude)},${weathrz.util.plain(longitude)},${hours * 3600}\n")
+        out.push(walk(settings, weathrz.time.Civil.of(2026, 1, 1, 0, 0), 546, quarters))
+    }
+    out
+}
+
+priv fn listing(settings: weathrz.events.EventSettings) -> str {
+    let out = ""
+    for at in LISTED_AT {
+        let now = "${moment(at)}"
+        out.push("## ${now[..16]}\n${weathrz.events.format_listing(moment(at), settings)}\n")
+    }
+    out
+}
+
+/// The next time round of every holiday, asked at noon on the first day of each quarter.
+priv fn next_occurrence() -> str {
+    let out = ""
+    for def in weathrz.events.bundled_days() {
+        for n in 0..44i32 {
+            let now = weathrz.time.Civil.of(2026 + n / 4, 1 + (n % 4).to_u32() * 3, 1, 12, 0)
+            let line = if weathrz.events.next_occurrence(def, now) is .Some(o) {
+                "${o.start}\t${o.end}\t${o.showcase}\t${o.era}\t${o.tentative}"
+            } else { "-" }
+            let at = "$now"
+            out.push("${def.id}\t${at[..16]}\t$line\n")
+        }
+    }
+    out
+}
+
+priv fn catalogue() -> str {
+    let out = ""
+    for def in weathrz.events.bundled_days() {
+        let looks: Vec<str> = []
+        for look in def.looks { looks.push("$look".replace("Look.", "")) }
+        out.push("${def.id}\t${weathrz.golden.looks.hex(def.nerd_icon, 1)}\t${weathrz.util.join(looks, "+")}\t${def.observance}\t${def.greeting}\n")
+    }
+    out
+}
+
+priv fn easter() -> str {
+    let out = ""
+    for year in 1900..2200i32 {
+        let .Some(west) = weathrz.events.easter(year) else { continue }
+        let .Some(east) = weathrz.events.orthodox_easter(year) else { continue }
+        out.push("$year\t${std.time.format_date(west)}\t${std.time.format_date(east)}\n")
+    }
+    out
+}
+
+/// The country at every half degree of the globe, north to south; `..` is none.
+priv fn countries() -> str {
+    let out = ""
+    for row in 0..361i32 {
+        let latitude = 90.0 - row.to_f64() * 0.5
+        out.push("${weathrz.util.plain(latitude)}\t")
+        for column in 0..720i32 { out.push(weathrz.events.country_at(latitude, column.to_f64() * 0.5 - 180.0) ?? "..") }
+        out.push("\n")
+    }
+    out
+}
+
+priv fn moments() -> Vec<weathrz.time.Utc> {
+    let start = weathrz.time.Civil.of(2026, 1, 3, 1, 7).to_utc(0)
+    let all: Vec<weathrz.time.Utc> = []
+    for n in 0..60i64 { all.push(start.plus(n * 13_477 * weathrz.time.MINUTE)) }
+    for at in MOMENTS { all.push(moment(at).to_utc(0)) }
+    all
+}
+
+/// Without the sun's longitude, which this app keeps to itself; the places below depend on it.
+priv fn astro_moments() -> str {
+    let out = ""
+    for at in moments() {
+        let phase = real(weathrz.astro.moon_phase(at))
+        let elongation = real(weathrz.astro.moon_elongation_deg(at))
+        out.push("${stamp(at)}\t$phase\t$elongation\t${real(weathrz.astro.moon_sun_separation(at))}\n")
+    }
+    out
+}
+
+priv fn astro_places() -> str {
+    let out = ""
+    for at in moments() {
+        for (latitude, longitude) in PLACES {
+            let s = weathrz.astro.sun_sky(latitude, longitude, at)
+            let m = weathrz.astro.moon_sky(latitude, longitude, at)
+            let fields: Vec<str> = [
+                stamp(at), weathrz.util.plain(latitude), weathrz.util.plain(longitude), "${weathrz.astro.sun_is_up(latitude, longitude, at)}",
+                real(s.elevation_deg), real(s.azimuth_deg), real(s.noon_elevation_deg), real_or(s.day_progress),
+                real(weathrz.astro.moon_altitude(latitude, longitude, at)), real(m.altitude_deg), real(m.azimuth_deg), real(m.limb_deg),
+                real(m.elongation_deg), real_or(m.progress), real(m.peak_deg),
+                stamp_or(weathrz.astro.sunrise_after(latitude, longitude, at)), stamp_or(weathrz.astro.sunset_after(latitude, longitude, at)),
+            ]
+            out.push("${weathrz.util.join(fields, "\t")}\n")
+        }
+    }
+    out
+}
+
+/// Every new and full moon from 1949 to 2100.
+priv fn lunations() -> str {
+    let out = ""
+    for k in -620..1241i64 {
+        out.push("$k\t${stamp(weathrz.astro.lunation(k, .New))}\t${stamp(weathrz.astro.lunation(k, .Full))}\n")
+    }
+    out
+}
+
+priv fn sun_reaches() -> str {
+    let out = ""
+    for year in [1950i32, 2000, 2026, 2027, 2028, 2040, 2075] {
+        for step in 0..24i64 {
+            let around = weathrz.time.Civil.of(year, 3, 20, 0, 0).to_utc(0).plus((step * 365 + 7) * weathrz.time.HOUR)
+            let longitude = step.to_f64() * 15.0
+            let reached = weathrz.astro.sun_reaches(longitude, around)
+            out.push("${weathrz.util.plain(longitude)}\t${stamp(around)}\t${stamp(reached)}\t${weathrz.astro.lunation_near(around)}\n")
+        }
+    }
+    out
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        std.sys.Stdio.write_out(std.bytes.of_str(table(std.sys.Env.var("TABLE") ?? "easter")))?
+    }
+}

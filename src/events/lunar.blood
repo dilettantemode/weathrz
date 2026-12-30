@@ -1,0 +1,334 @@
+/// Moon calendars, for the years after the tables end. A day here is its number since 1970.
+namespace weathrz.events
+
+/// Where Indonesia, Malaysia, Brunei and Singapore look for the new crescent first.
+const ACEH: (f64, f64) = (5.55, 95.32)
+/// How high above the horizon, and how far from the sun, the crescent must be to count.
+const CRESCENT_ALTITUDE: f64 = 3.0
+const CRESCENT_ELONGATION: f64 = 6.4
+const WIB: i64 = 7
+const WITA: i64 = 8
+const BEIJING: i64 = 8
+const SEOUL: i64 = 9
+const HANOI: i64 = 7
+const TOKYO: i64 = 9
+/// The Islamic year 1448 began at the new moon by this day.
+const HIJRI_ANCHOR: (i32, u32, u32) = (2026, 6, 15)
+const HIJRI_ANCHOR_YEAR: i64 = 1448
+const WAISAK_NEAR: (u32, u32) = (5, 21)
+const NYEPI_FROM: (u32, u32) = (3, 3)
+/// How many years past the tables the moon days are calculated for.
+pub const YEARS_AHEAD: i32 = 20
+/// A rule that misses a bundled date by more than this is not the holiday's rule.
+const FIT_HOURS: i64 = 24
+const ANCHOR_REACH_DAYS: i64 = 40
+const TROPICAL_YEAR: f64 = 365.2422
+/// Any holiday comes round again within this many days, and is over within the other.
+const LONGEST_GAP_DAYS: i64 = 500
+const LONGEST_HOLIDAY_DAYS: i64 = 100
+
+/// A day of a calendar that follows the moon, or the sun's place in the sky.
+@derive(Copy, Eq)
+pub enum Lunar {
+    Hijri { month: u32, day: u32 }
+    LastFridayOfRamadan
+    Chinese { month: u32, day: u32, zone: i64 }
+    SolarTerm { longitude: u32, zone: i64, days_before: i64 }
+    Nyepi
+    Waisak
+}
+
+/// The days a holiday starts and ends by.
+@derive(Copy, Eq)
+struct LunarRule { start: Lunar, end: Lunar }
+
+/// A day, with its Islamic year, or 0 in the other calendars.
+@derive(Copy, Eq, Ord)
+struct MoonDay { day: i64, year: i64 }
+
+@derive(Copy)
+struct ChineseMonth { number: u32, leap: bool, start: i64 }
+
+priv fn day_number(year: i32, month: u32, day: u32) -> Option<i64> {
+    .Some(std.time.days_from_civil(weathrz.time.day(year, month, day)?))
+}
+
+priv fn year_of(day: i64) -> i32 { std.time.civil_from_days(day).year }
+priv fn midnight_of(day: i64) -> weathrz.time.Civil { weathrz.time.Civil { ms: day * weathrz.time.DAY } }
+priv fn day_at(at: weathrz.time.Civil) -> i64 { weathrz.util.div_floor(at.ms, weathrz.time.DAY) }
+
+/// The moment `hour` strikes on that day, `zone` hours east of UTC.
+priv fn utc_of(day: i64, hour: i64, zone: i64) -> weathrz.time.Utc {
+    weathrz.time.Utc { ms: day * weathrz.time.DAY + (hour - zone) * weathrz.time.HOUR }
+}
+
+priv fn zone_day(at: weathrz.time.Utc, zone: i64) -> i64 { day_at(at.to_civil(zone * 3600)) }
+
+priv fn same_day(day: Lunar) -> LunarRule { LunarRule { start: day, end: day } }
+
+/// The moon day behind a bundled holiday, known by its name.
+priv fn rule_for(def: EventDef) -> Option<LunarRule> {
+    let zone = match def.country() ?? "" { "kr" => SEOUL, "vn" => HANOI, "jp" => TOKYO, _ => BEIJING }
+    let start: Lunar = match def.name() {
+        "idulfitri" | "eid_al_fitr" | "mudik" => .Hijri { month: 10, day: 1 }
+        "iduladha" | "eid_al_adha" => .Hijri { month: 12, day: 10 }
+        "isra_mikraj" => .Hijri { month: 7, day: 27 }
+        "muharam" | "islamic_new_year" => .Hijri { month: 1, day: 1 }
+        "ashura" => .Hijri { month: 1, day: 10 }
+        "maulid" | "mawlid" => .Hijri { month: 3, day: 12 }
+        "shab_e_barat" => .Hijri { month: 8, day: 15 }
+        "shab_e_qadr" => .Hijri { month: 9, day: 27 }
+        "jumatul_bida" => .LastFridayOfRamadan
+        "ramadan" => return .Some(LunarRule { start: .Hijri { month: 9, day: 1 }, end: .Hijri { month: 10, day: 1 } })
+        "imlek" | "spring_festival" | "chinese_new_year" | "seollal" | "tet" => .Chinese { month: 1, day: 1, zone }
+        "jeongwol_daeboreum" | "lantern_festival" => .Chinese { month: 1, day: 15, zone }
+        "hung_kings" => .Chinese { month: 3, day: 10, zone }
+        "buddhas_birthday" => .Chinese { month: 4, day: 8, zone }
+        "dragon_boat" => .Chinese { month: 5, day: 5, zone }
+        "qixi" => .Chinese { month: 7, day: 7, zone }
+        "hungry_ghost_festival" => .Chinese { month: 7, day: 15, zone }
+        "mid_autumn" | "chuseok" => .Chinese { month: 8, day: 15, zone }
+        "double_ninth" => .Chinese { month: 9, day: 9, zone }
+        "kitchen_gods_day" => .Chinese { month: 12, day: 23, zone }
+        "qingming" => .SolarTerm { longitude: 15, zone, days_before: 0 }
+        "dongji" | "winter_solstice" => .SolarTerm { longitude: 270, zone, days_before: 0 }
+        "setsubun" => .SolarTerm { longitude: 315, zone, days_before: 1 }
+        "nyepi" => .Nyepi
+        "waisak" | "vesak" => .Waisak
+        _ => return .None
+    }
+    .Some(same_day(start))
+}
+
+/// Every new moon between two days and a little outside them, with its number.
+priv fn new_moons(from: i64, to: i64) -> Vec<(i64, weathrz.time.Utc)> {
+    let out: Vec<(i64, weathrz.time.Utc)> = []
+    let last = weathrz.astro.lunation_near(utc_of(to, 0, 0)) + 2
+    for k in weathrz.astro.lunation_near(utc_of(from, 0, 0)) - 2..last + 1 {
+        out.push((k, weathrz.astro.lunation(k, .New)))
+    }
+    out
+}
+
+/// The first day of the Islamic month at new moon `k`: the day after the crescent is seen, or
+/// one more when it cannot be.
+priv fn hijri_month_start(k: i64) -> i64 {
+    let conjunction = weathrz.astro.lunation(k, .New)
+    let day = zone_day(conjunction, WIB)
+    let .Some(sunset) = weathrz.astro.sunset_after(ACEH.0, ACEH.1, utc_of(day, 12, WIB)) else { return day + 2 }
+    let seen = conjunction < sunset
+        && weathrz.astro.moon_altitude(ACEH.0, ACEH.1, sunset) >= CRESCENT_ALTITUDE
+        && weathrz.astro.moon_sun_separation(sunset) >= CRESCENT_ELONGATION
+    if seen { day + 1 } else { day + 2 }
+}
+
+/// The Islamic year and month that begin at new moon `k`.
+priv fn hijri_month_of(k: i64) -> (i64, u32) {
+    let (year, month, day) = HIJRI_ANCHOR
+    let anchor = weathrz.astro.lunation_near(utc_of(day_number(year, month, day) ?? 0, 0, 0))
+    let index = HIJRI_ANCHOR_YEAR * 12 + (k - anchor)
+    (weathrz.util.div_floor(index, 12), weathrz.util.mod_floor(index, 12).to_u32() + 1)
+}
+
+priv fn sun_reaches_day(longitude: f64, around: i64, zone: i64) -> i64 {
+    zone_day(weathrz.astro.sun_reaches(longitude, utc_of(around, 0, 0)), zone)
+}
+
+priv fn solar_term(year: i32, longitude: u32, zone: i64) -> Option<i64> {
+    let around = day_number(year, 3, 20)? + (longitude.to_f64() * TROPICAL_YEAR / 360.0).to_i64()
+    if year_of(around) > year { around -= TROPICAL_YEAR.to_i64() }
+    .Some(sun_reaches_day(longitude.to_f64(), around, zone))
+}
+
+/// The months from one winter solstice to the next. The month with the solstice is the
+/// eleventh; when thirteen fit, the first one without a principal solar term repeats a number.
+priv fn chinese_months(year: i32, zone: i64) -> Option<Vec<ChineseMonth>> {
+    let first_solstice = sun_reaches_day(270.0, day_number(year - 1, 12, 21)?, zone)
+    let last_solstice = sun_reaches_day(270.0, day_number(year, 12, 21)?, zone)
+    let starts: Vec<i64> = []
+    let from = 0
+    let to = 0
+    for (_, at) in new_moons(first_solstice - 35, last_solstice + 35) {
+        let day = zone_day(at, zone)
+        if day <= first_solstice { from = starts.len() }
+        if day <= last_solstice { to = starts.len() }
+        starts.push(day)
+    }
+    let leap: Option<u64> = .None
+    if to - from == 13 {
+        let terms = principal_terms(first_solstice, zone)
+        for i in from + 1..to {
+            if leap is .None && !terms.view_of().any({ term => term >= starts[i] && term < starts[i + 1] }) { leap = .Some(i) }
+        }
+    }
+    let months: Vec<ChineseMonth> = []
+    let number: u32 = 10
+    for i in from..to {
+        let is_leap = leap == .Some(i)
+        if !is_leap { number = number % 12 + 1 }
+        months.push(ChineseMonth { number, leap: is_leap, start: starts[i] })
+    }
+    .Some(months)
+}
+
+/// The twelve days after a winter solstice when the sun has moved on by another 30 degrees.
+priv fn principal_terms(solstice: i64, zone: i64) -> Vec<i64> {
+    let terms: Vec<i64> = []
+    for step in 1..13u64 {
+        let around = solstice + (step.to_f64() * 30.44).round().to_i64()
+        terms.push(sun_reaches_day((270.0 + 30.0 * step.to_f64()).rem_euclid(360.0), around, zone))
+    }
+    terms
+}
+
+priv fn chinese_day(month: u32, day: u32, year: i32, zone: i64) -> Option<i64> {
+    for m in chinese_months(year, zone)? { if m.number == month && !m.leap { return .Some(m.start + day.to_i64() - 1) } }
+    .None
+}
+
+/// The day of the first new moon from 3 March on, in Bali.
+priv fn nyepi_day(year: i32) -> Option<i64> {
+    let earliest = day_number(year, NYEPI_FROM.0, NYEPI_FROM.1)?
+    for (_, at) in new_moons(earliest, earliest + 31) {
+        let day = zone_day(at, WITA)
+        if day >= earliest { return .Some(day) }
+    }
+    .None
+}
+
+/// The day of the full moon nearest to 21 May, in Java.
+priv fn waisak_day(year: i32) -> Option<i64> {
+    let target = day_number(year, WAISAK_NEAR.0, WAISAK_NEAR.1)?
+    let first = weathrz.astro.lunation_near(utc_of(target, 0, 0)) - 2
+    let days: Vec<i64> = []
+    for k in first..first + 5 { days.push(zone_day(weathrz.astro.lunation(k, .Full), WIB)) }
+    closest(days, target)
+}
+
+/// The one nearest to `target`, the first of two equally near.
+priv fn closest(days: [i64], target: i64) -> Option<i64> {
+    let best: Option<i64> = .None
+    for day in days { if (day - target).abs() < ((best ?? std.i64.MAX / 2) - target).abs() { best = .Some(day) } }
+    best
+}
+
+priv fn hijri_days(month: u32, day: u32, from: i64, to: i64) -> Vec<MoonDay> {
+    let out: Vec<MoonDay> = []
+    for (k, _) in new_moons(from - 40, to) {
+        let (year, number) = hijri_month_of(k)
+        if number != month { continue }
+        let found = hijri_month_start(k) + day.to_i64() - 1
+        if found >= from && found <= to { out.push(MoonDay { day: found, year }) }
+    }
+    out
+}
+
+priv fn last_fridays_of_ramadan(from: i64, to: i64) -> Vec<MoonDay> {
+    let out: Vec<MoonDay> = []
+    for eid in hijri_days(10, 1, from, to + 31) {
+        // 1 January 1970 was a Thursday, so a Friday's number is 1 more than a multiple of 7.
+        let day = eid.day - 1 - weathrz.util.mod_floor(eid.day - 2, 7)
+        if day >= from && day <= to { out.push(MoonDay { day, year: eid.year }) }
+    }
+    out
+}
+
+/// The one such day in a year of today's calendar; the Islamic year is shorter than that.
+priv fn day_in_year(lunar: Lunar, year: i32) -> Option<i64> {
+    match lunar {
+        .Chinese { month, day, zone } => chinese_day(month, day, year, zone)
+        .SolarTerm { longitude, zone, days_before } => .Some(solar_term(year, longitude, zone)? - days_before)
+        .Nyepi => nyepi_day(year)
+        .Waisak => waisak_day(year)
+        .Hijri { .. } | .LastFridayOfRamadan => .None
+    }
+}
+
+/// Every such day from one day to another, both included, in order.
+priv fn moon_days(lunar: Lunar, from: i64, to: i64) -> Vec<MoonDay> {
+    let out: Vec<MoonDay> = match lunar {
+        .Hijri { month, day } => hijri_days(month, day, from, to)
+        .LastFridayOfRamadan => last_fridays_of_ramadan(from, to)
+        _ => []
+    }
+    for year in year_of(from)..year_of(to) + 1 {
+        if day_in_year(lunar, year) is .Some(day) && day >= from && day <= to { out.push(MoonDay { day, year: 0 }) }
+    }
+    out.sort()
+    out.dedup()
+    out
+}
+
+/// The day the rule gives nearest to a bundled moment, an evening counting for the day after.
+priv fn nearest_day(lunar: Lunar, at: weathrz.time.Civil) -> Option<i64> {
+    let around = day_at(at.plus(EVE_HOURS * weathrz.time.HOUR))
+    closest(moon_days(lunar, around - ANCHOR_REACH_DAYS, around + ANCHOR_REACH_DAYS).map({ found => found.day }), around)
+}
+
+/// The times round after the bundled `rows` that fall between two days, reckoned with the same
+/// start and end hours as the last row. None when the holiday's rule does not match every row.
+priv fn reckoned(def: EventDef, rows: [Dated], showcase_hours: i64, from: i64, to: i64) -> Vec<Occurrence> {
+    let out: Vec<Occurrence> = []
+    let .Some(rule) = rule_for(def) else { return out }
+    if rows.is_empty() { return out }
+    let last = rows[0]
+    for row in rows { if row.start >= last.start { last = row } }
+    let .Some(first_day) = nearest_day(rule.start, last.start) else { return out }
+    let .Some(last_day) = nearest_day(rule.end, last.end) else { return out }
+    let starts_after = last.start.since(midnight_of(first_day))
+    let ends_after = last.end.since(midnight_of(last_day))
+    for row in rows {
+        let .Some(day) = nearest_day(rule.start, row.start) else { return out }
+        if (midnight_of(day).plus(starts_after).since(row.start) / weathrz.time.HOUR).abs() > FIT_HOURS { return out }
+    }
+    let bundled_to = day_at(last.start)
+    let calculated_to = day_number(last.start.year() + YEARS_AHEAD, 12, 31) ?? bundled_to
+    for found in moon_days(rule.start, std.num.max(from, bundled_to), std.num.min(to, calculated_to)) {
+        let end_day = found.day
+        if rule.end != rule.start {
+            let ends = moon_days(rule.end, found.day, found.day + ANCHOR_REACH_DAYS)
+            if ends.is_empty() { continue }
+            end_day = ends[0].day
+        }
+        let start = midnight_of(found.day).plus(starts_after)
+        if start <= last.start || start <= last.end.plus(-weathrz.time.DAY) { continue }
+        out.push(Occurrence {
+            start,
+            end: midnight_of(end_day).plus(ends_after),
+            showcase: start.plus(showcase_hours * weathrz.time.HOUR),
+            era: later_era(last, rule.start, found),
+            tentative: true,
+        })
+    }
+    out
+}
+
+priv fn later_era(last: Dated, rule: Lunar, found: MoonDay) -> u32 {
+    if last.era == 0 { return 0 }
+    match rule {
+        .Hijri { .. } | .LastFridayOfRamadan => found.year.to_u32()
+        _ => (last.era.to_i32() + year_of(found.day) - last.start.year()).to_u32()
+    }
+}
+
+/// The first reckoned time round that is not over at `now`.
+priv fn reckoned_after(def: EventDef, rows: [Dated], showcase_hours: i64, now: weathrz.time.Civil) -> Option<Occurrence> {
+    let today = day_at(now)
+    for at in reckoned(def, rows, showcase_hours, today - LONGEST_HOLIDAY_DAYS, today + LONGEST_GAP_DAYS) {
+        if now < at.end { return .Some(at) }
+    }
+    .None
+}
+
+/// The evenings before the lunar new year that `def` is about, near `today` and in its table.
+priv fn lunar_new_year_eves(def: EventDef, today: std.time.Date) -> Vec<weathrz.time.Civil> {
+    let eves: Vec<weathrz.time.Civil> = []
+    if def.id == IMLEK && def.dates is .Listed { dates, .. } { for row in dates { eves.push(row.start) } }
+    if rule_for(def) is .Some(rule) {
+        let day = std.time.days_from_civil(today)
+        for found in moon_days(rule.start, day - ANCHOR_REACH_DAYS, day + 1) {
+            eves.push(midnight_of(found.day).plus(-EVE_HOURS * weathrz.time.HOUR))
+        }
+    }
+    eves
+}

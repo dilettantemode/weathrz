@@ -1,0 +1,107 @@
+namespace weathrz.events
+
+test "every place line is read" {
+    let lines: u64 = 0
+    for line in weathrz.assets.PLACES.lines() { if !line.starts_with("#") && !line.trim().is_empty() { lines += 1 } }
+    let all = anchors()
+    assert all.len() == lines && lines > 900
+    for anchor in all {
+        assert anchor.code.len() == 2 && weathrz.util.chars(anchor.code).all({ c => c >= 'A' && c <= 'Z' })
+        assert anchor.latitude.abs() <= 90.0 && anchor.longitude.abs() <= 180.0
+    }
+    for (code, _) in COUNTRIES {
+        let cities: u64 = 0
+        for anchor in all { if anchor.code == code { cities += 1 } }
+        assert cities >= 6
+    }
+}
+
+/// A place, and its country, or nothing at sea.
+const PLACES_IN_COUNTRIES: [(str, f64, f64, str); 59] = [
+    ("Jakarta", -6.2088, 106.8456, "ID"),
+    ("Denpasar", -8.4, 115.2, "ID"),
+    ("Batam", 1.13, 104.05, "ID"),
+    ("Johor Bahru", 1.46, 103.76, "MY"),
+    ("Kota Kinabalu", 5.98, 116.07, "MY"),
+    ("Singapore", 1.29, 103.85, "SG"),
+    ("Woodlands", 1.44, 103.79, "SG"),
+    ("Strasbourg", 48.57, 7.75, "FR"),
+    ("Busan", 35.18, 129.08, "KR"),
+    ("Edirne", 41.68, 26.56, "TR"),
+    ("Kolkata", 22.57, 88.36, "IN"),
+    ("Amritsar", 31.63, 74.87, "IN"),
+    ("Lahore", 31.55, 74.34, "PK"),
+    ("Dhaka", 23.8, 90.4, "BD"),
+    ("Shenzhen", 22.54, 114.06, "CN"),
+    ("Hong Kong", 22.3, 114.17, "other"),
+    ("Tibet", 33.0, 88.0, "CN"),
+    ("Tokyo", 35.68, 139.69, "JP"),
+    ("Okinawa", 26.3, 127.8, "JP"),
+    ("Moscow", 55.75, 37.62, "RU"),
+    ("Siberia", 60.0, 100.0, "RU"),
+    ("Kaliningrad", 54.71, 20.51, "RU"),
+    ("Addis Ababa", 9.03, 38.74, "ET"),
+    ("Lagos", 6.5, 3.4, "NG"),
+    ("Cotonou", 6.37, 2.39, "other"),
+    ("London", 51.5072, -0.1276, "GB"),
+    ("Belfast", 54.6, -5.93, "GB"),
+    ("Dublin", 53.35, -6.26, "other"),
+    ("Paris", 48.8566, 2.3522, "FR"),
+    ("Barcelona", 41.39, 2.17, "other"),
+    ("New York", 40.71, -74.01, "US"),
+    ("Honolulu", 21.3, -157.86, "US"),
+    ("Vancouver", 49.28, -123.12, "other"),
+    ("San Diego", 32.72, -117.16, "US"),
+    ("Tijuana", 32.5, -117.0, "MX"),
+    ("Mexico City", 19.43, -99.13, "MX"),
+    ("Rio de Janeiro", -22.9, -43.2, "BR"),
+    ("Amazon", -5.0, -65.0, "BR"),
+    ("Zhuhai", 22.27, 113.58, "CN"),
+    ("Macau", 22.19, 113.54, "other"),
+    ("Blagoveshchensk", 50.27, 127.53, "RU"),
+    ("Laredo", 27.51, -99.51, "US"),
+    ("Nuevo Laredo", 27.48, -99.52, "MX"),
+    ("Calexico", 32.68, -115.50, "US"),
+    ("Yuma", 32.69, -114.62, "US"),
+    ("Tapachula", 14.90, -92.26, "MX"),
+    ("Wakkanai", 45.42, 141.67, "JP"),
+    ("Derry", 55.00, -7.32, "GB"),
+    ("Silchar", 24.83, 92.78, "IN"),
+    ("Karimganj", 24.87, 92.36, "IN"),
+    ("Malda", 25.01, 88.14, "IN"),
+    ("Dumai", 1.67, 101.45, "ID"),
+    ("Bengkalis", 1.47, 102.11, "ID"),
+    ("Bagansiapiapi", 2.16, 100.81, "ID"),
+    ("Natuna", 3.94, 108.38, "ID"),
+    ("Sambas", 1.36, 109.30, "ID"),
+    ("Putussibau", 0.84, 112.93, "ID"),
+    ("Tanjung Balai Karimun", 1.00, 103.38, "ID"),
+    ("Mid-Atlantic", 30.0, -40.0, ""),
+]
+
+test "places name their countries" {
+    for (_, latitude, longitude, expected) in PLACES_IN_COUNTRIES {
+        assert (country_at(latitude, longitude) ?? "") == expected
+    }
+}
+
+test "the setting picks auto, a country or none" {
+    assert parse_country("auto") == .Ok(.Auto)
+    assert parse_country("") == .Ok(.Auto)
+    assert parse_country(" my ") == .Ok(.Fixed("MY"))
+    assert parse_country("UK") == .Ok(.Fixed("GB"))
+    assert parse_country("none") == .Ok(.Nowhere)
+    assert known_country(" uk ") == .Some("GB") && known_country("es") is .None
+    match parse_country("Narnia") {
+        .Ok(_) => assert false
+        .Err(message) => assert message.contains("\"Narnia\" is not known") && message.contains("ID, IN, JP")
+    }
+    assert country_for(.Auto, -6.2, 106.8) == .Some("ID")
+    assert country_for(.Auto, 48.86, 2.35) == .Some("FR")
+    assert country_for(.Auto, 41.39, 2.17) is .None
+    assert country_for(.Fixed("JP"), -6.2, 106.8) == .Some("JP")
+    assert country_for(.Nowhere, -6.2, 106.8) is .None
+    assert country_name("GB") == .Some("United Kingdom")
+    assert country_name("FR") == .Some("France")
+    assert country_name("ES") is .None
+}

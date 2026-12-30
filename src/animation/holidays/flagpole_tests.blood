@@ -1,0 +1,244 @@
+namespace weathrz.animation
+
+/// Digests of every cell of each flag, flown and at half-mast, over the winds, directions and
+/// frames in `banner_digest`. They were recorded from the original drawings.
+const FLAG_DIGESTS: [(str, u64, u64); 24] = [
+    ("ID", 0x50cfac072230aaa7, 0xcf6c7be155e97a17),
+    ("IN", 0x79b031a9d745c897, 0x2a3724124a23815f),
+    ("PK", 0x0a45deac153e020e, 0xedc856602a8f5b07),
+    ("BD", 0x0c1e9c7ac7279917, 0xa5a5d25481201cf7),
+    ("MY", 0xb48c0f52fe1b8f1f, 0x7e0132d74c54e327),
+    ("CN", 0xd5417ff21e4e72ef, 0x435af08e5ef350ff),
+    ("JP", 0x5a0eb12c61a8138e, 0x9c60ca9e43cc5c57),
+    ("RU", 0x00fd7636c351484f, 0x4703eb82c21aaa57),
+    ("ET", 0x9f5288be2f51f6e7, 0xc172b38e00d577ef),
+    ("US", 0x4309e14f9c92af77, 0xac031b9a890991b7),
+    ("MX", 0x5846c30a5db77c97, 0xf2ec4f842b217a8f),
+    ("NG", 0xa9324da3ffb8c97f, 0xe7454004aa69173f),
+    ("BR", 0x6224377e0e98218e, 0xd4061306ad95540f),
+    ("GB", 0xfe27a8e92b321796, 0xfa2db9937e2c8da7),
+    ("SG", 0xf7ee61d341b50f0f, 0xc0eb396fdcb38e6f),
+    ("PH", 0x957e7683216adbbf, 0x6f9f55abfd62f483),
+    ("TH", 0x687733f0cfe47d6f, 0xf86390d9af2f2bcb),
+    ("VN", 0xcef23331ff217373, 0x46d0ddd63ccd3177),
+    ("KR", 0x4362d397dee374a7, 0xfb0aae0f91fe02ef),
+    ("AU", 0x0b45a9ce01d60466, 0x92b0053d47dfebdf),
+    ("DE", 0x17cc8fbeb9a606cf, 0x2243058867702877),
+    ("FR", 0xd76804de30b7fa5f, 0x74d3e148e1caf7af),
+    ("EG", 0xdcd7efa4ac608dc3, 0xbb5211accce4cfa7),
+    ("TR", 0x7c698551bc9debef, 0xe17ada3ce8aa170f),
+]
+const KOINOBORI_DIGEST: u64 = 0xebf3dce2a721af13
+
+priv fn wind_from(speed_kmh: f32, direction_deg: f32) -> Wind { Wind { speed_kmh, direction_deg } }
+
+priv fn flag_index(country: str) -> u64 { flag_of(country) ?? 99 }
+
+priv fn flown(pole: Flagpole, banner: Banner, wind: Wind, frame: u64) -> Vec<Placed> {
+    placed_banner(banner, cloth_on(pole, banner), HOLIDAY_DOOR, WIDE_PANE, wind, frame)
+}
+
+@overflow(wrap)
+priv fn banner_digest(pole: Flagpole, banner: Banner) -> u64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    let count: u64 = 0
+    let panes: [Size; 2] = [WIDE_PANE, Size { width: 94, height: 20 }]
+    let speeds: [f32; 6] = [0.0, 2.9, 3.0, 12.0, 20.0, 45.0]
+    let directions: [f32; 4] = [0.0, 90.0, 200.0, 270.0]
+    let frames: [u64; 7] = [0, 3, 7, 13, 29, 46, 101]
+    for pane in panes { for speed in speeds { for direction in directions { for frame in frames {
+        let cells = placed_banner(banner, cloth_on(pole, banner), HOLIDAY_DOOR, pane, wind_from(speed, direction), frame)
+        for cell in cells {
+            let (upper, lower) = cell.halves ?? (0, 0)
+            let parts: [u32; 6] = [cell.x.to_u32(), cell.y.to_u32(), cell.ch, cell.letter, upper, lower]
+            for part in parts { hash = (hash ^ part.to_u64()) * 0x100_0000_01b3 }
+            count += 1
+        }
+    } } } }
+    (hash ^ count) * 0x100_0000_01b3
+}
+
+priv fn greeting_text(events: weathrz.events.ActiveEvents) -> str {
+    if events.greeting() is .Some(greeting) { greeting.text.clone() } else { "" }
+}
+
+/// The columns of the cells with this colour letter, counted from the pole.
+priv fn columns_of(cells: [Placed], letter: u32) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for cell in cells { if cell.letter == letter { out.push(cell.x.to_i32() - pole_x(HOLIDAY_DOOR)) } }
+    out
+}
+
+test "every flag is drawn as recorded, at any wind, direction and frame" {
+    let pole = Flagpole.new()
+    assert FLAG_DIGESTS.len() == FLAGS.len()
+    for (country, flying, lowered) in FLAG_DIGESTS {
+        let index = flag_index(country)
+        assert banner_digest(pole, .Flag(index)) == flying
+        assert banner_digest(pole, .Lowered(index)) == lowered
+    }
+    assert banner_digest(pole, .Koinobori) == KOINOBORI_DIGEST
+}
+
+test "every cloth has a mask that copies it" {
+    for flag in FLAGS {
+        assert_holiday_mask_fits(flag.art, flag.mask)
+        let rows = flag.art.lines()
+        for row in rows { assert row.len() == rows[0].len() }
+    }
+    assert_holiday_mask_fits(KOINOBORI, KOINOBORI_MASK)
+}
+
+test "half-block stripes line up with their flag" {
+    for flag in FLAGS {
+        if flag.upper.is_empty() { continue }
+        let rows = flag.art.lines()
+        let upper = flag.upper.lines()
+        let lower = flag.lower.lines()
+        assert upper.len() == rows.len() && lower.len() == rows.len()
+        for y in 0..rows.len() {
+            assert upper[y].len() == rows[y].len() && lower[y].len() == rows[y].len()
+            for x in 0..rows[y].len() { assert (upper[y].byte(x) == ' ') == (lower[y].byte(x) == ' ') }
+        }
+    }
+    let stripes: u64 = 0
+    let plain_star = false
+    for cell in flown(Flagpole.new(), .Flag(flag_index("US")), wind_from(12.0, 270.0), 0) {
+        if cell.halves == .Some(('r', 'f')) { stripes += 1 }
+        if cell.ch == '*' && cell.halves.is_none() { plain_star = true }
+    }
+    assert stripes == 5 + 5 + 9 // six stripes in three rows beside the canton
+    assert plain_star
+}
+
+test "every flag day has its country's flag" {
+    let days: u64 = 0
+    for def in weathrz.events.bundled_days() {
+        if !def.looks.contains(.Flag) { continue }
+        days += 1
+        assert flag_of(def.country() ?? "").is_some()
+    }
+    assert days > 0
+}
+
+test "Indonesia flies its flag all August and kites on the seventeenth" {
+    let early = holidays_on("ID", 2026, 8, 3, 10)
+    let day = holidays_on("ID", 2026, 8, 17, 10)
+    assert banner_for(early) == .Some(.Flag(flag_index("ID")))
+    assert early.has(.Bunting) && !early.has(.Kites)
+    assert day.has(.Kites)
+    assert greeting_text(day) == "Happy 81st Independence Day, Indonesia"
+    assert greeting_text(holidays_on("ID", 2027, 8, 17, 10)) == "Happy 82nd Independence Day, Indonesia"
+    assert banner_for(holidays_on("ID", 2026, 9, 1, 10)) == .None
+}
+
+test "other countries fly their own flag" {
+    assert banner_for(holidays_on("IN", 2026, 8, 15, 10)) == .Some(.Flag(flag_index("IN")))
+    assert banner_for(holidays_on("RU", 2026, 6, 12, 10)) == .Some(.Flag(flag_index("RU")))
+    assert banner_for(holidays_on("ID", 2026, 8, 15, 10)) == .Some(.Flag(flag_index("ID")))
+}
+
+test "days of mourning lower the flag to half-mast" {
+    let id = flag_index("ID")
+    let us = flag_index("US")
+    assert banner_for(holidays_on("ID", 2026, 9, 30, 10)) == .Some(.Lowered(id))
+    assert banner_for(holidays_on("ID", 2026, 10, 1, 10)) == .Some(.Flag(id))
+    assert banner_for(holidays_on("US", 2026, 5, 25, 10)) == .Some(.Lowered(us))
+    // Memorial Day goes back to full staff at noon.
+    assert banner_for(holidays_on("US", 2026, 5, 25, 13)) != .Some(.Lowered(us))
+}
+
+test "a lowered flag flies two rows down and clear of the ground" {
+    let pole = Flagpole.new()
+    let id = flag_index("ID")
+    let full = flown(pole, .Flag(id), wind_from(12.0, 270.0), 0).filter { cell => cell.letter == 'r' }
+    let half = flown(pole, .Lowered(id), wind_from(12.0, 270.0), 0).filter { cell => cell.letter == 'r' }
+    assert highest(half) == highest(full) + 2
+    let speeds: [f32; 2] = [0.0, 12.0]
+    for speed in speeds {
+        for index in 0..FLAGS.len() {
+            for cell in flown(pole, .Lowered(index), wind_from(speed, 270.0), 0) { assert cell.y < HOLIDAY_DOOR.ground_y }
+        }
+    }
+}
+
+test "children's day flies koinobori" {
+    assert banner_for(holidays_on("JP", 2027, 5, 5, 10)) == .Some(.Koinobori)
+    assert banner_for(holidays_on("JP", 2027, 5, 7, 10)) == .None
+}
+
+test "the cloth flies downwind from the pole" {
+    let pole = Flagpole.new()
+    let flag = Banner.Flag(flag_index("ID"))
+    for dx in columns_of(flown(pole, flag, wind_from(12.0, 270.0), 0), 'r') { assert dx > 0 }
+    for dx in columns_of(flown(pole, flag, wind_from(12.0, 90.0), 0), 'r') { assert dx < 0 }
+    for dx in columns_of(flown(pole, flag, wind_from(0.0, 90.0), 0), 'r') { assert dx > 0 }
+}
+
+test "the cloth ripples only in wind" {
+    let pole = Flagpole.new()
+    let flag = Banner.Flag(flag_index("ID"))
+    let calm = flown(pole, flag, wind_from(0.0, 270.0), 0)
+    let windy = flown(pole, flag, wind_from(12.0, 270.0), 0)
+    assert calm.find_index({ cell => cell.ch == '~' }).is_none()
+    assert windy.find_index({ cell => cell.ch == '~' }).is_some()
+    assert windy != flown(pole, flag, wind_from(12.0, 270.0), 9) // the ripple travels
+}
+
+test "the pole stands on the ground by the fence" {
+    let rows: u64 = 0
+    let lowest: u16 = 0
+    let knob = false
+    for cell in flown(Flagpole.new(), .Flag(flag_index("ID")), wind_from(0.0, 0.0), 0) {
+        if cell.x.to_i32() != pole_x(HOLIDAY_DOOR) { continue }
+        if cell.ch == 'o' { knob = true }
+        if cell.ch == '|' {
+            rows += 1
+            lowest = std.num.max(lowest, cell.y)
+        }
+    }
+    assert lowest == 24
+    assert rows.to_i32() == FLAG_POLE_ROWS
+    assert knob
+}
+
+test "a narrow pane clips the banner instead of wrapping it" {
+    let pole = Flagpole.new()
+    let pane = Size { width: 90, height: 32 }
+    let cells = placed_banner(.Koinobori, cloth_on(pole, .Koinobori), HOLIDAY_DOOR, pane, wind_from(20.0, 270.0), 0)
+    for cell in cells { assert cell.x < 90 }
+}
+
+test "in calm air the flag hangs beside the pole" {
+    let pole = Flagpole.new()
+    let flag = Banner.Flag(flag_index("ID"))
+    let top = HOLIDAY_DOOR.ground_y.to_i32() - FLAG_POLE_ROWS
+    let reach: i32 = 0
+    let depth: i32 = 0
+    let last_red: u16 = 0
+    let first_white = std.u16.MAX
+    for cell in flown(pole, flag, wind_from(1.0, 270.0), 0) {
+        if cell.letter == 'u' { continue }
+        reach = std.num.max(reach, cell.x.to_i32() - pole_x(HOLIDAY_DOOR))
+        depth = std.num.max(depth, cell.y.to_i32() - top)
+        if cell.letter == 'r' { last_red = std.num.max(last_red, cell.y) }
+        if cell.letter == 'f' { first_white = std.num.min(first_white, cell.y) }
+    }
+    assert reach == LIMP_COLUMNS.to_i32()
+    assert depth == 2 + LIMP_SAG_ROWS.to_i32() - 1
+    assert last_red > 0 && last_red < first_white // red stays above white
+    let farthest: i32 = 0
+    for dx in columns_of(flown(pole, flag, wind_from(STILL_KMH, 270.0), 0), 'r') { farthest = std.num.max(farthest, dx) }
+    assert farthest > LIMP_COLUMNS.to_i32()
+}
+
+test "in calm air the carp hang head up" {
+    let calm = flown(Flagpole.new(), .Koinobori, wind_from(0.0, 270.0), 0)
+    for cell in calm { assert cell.ch != '<' && cell.ch != '>' }
+    let columns: [i32; 3] = [2, 4, 6]
+    for column in columns {
+        let strand = calm.filter { cell => cell.x.to_i32() == pole_x(HOLIDAY_DOOR) + column }
+        strand.sort_by_key { cell => cell.y }
+        assert strand[0].ch == 'o' && strand[strand.len() - 1].ch == 'v'
+    }
+}

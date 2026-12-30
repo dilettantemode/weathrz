@@ -1,0 +1,274 @@
+namespace weathrz.events
+
+/// Someone in Indonesia with this file.
+priv fn with_file(text: str) -> EventSettings {
+    let (user, warnings) = UserEvents.parse(text)
+    assert warnings.is_empty()
+    EventSettings { country_setting: .Fixed("ID"), country: .Some("ID"), ..EventSettings.with_user(user) }
+}
+
+priv fn moved(user: UserEvents, id: str) -> EventDef {
+    assert has_id(user.moved, id)
+    user.latest(bundled(id))
+}
+
+const EID_EARLY: str = "[[move]]\nevent = \"id:idulfitri\"\nyear = 2027\nto = \"2027-03-09\"\n"
+
+test "a move brings a holiday one day early" {
+    let (user, warnings) = UserEvents.parse(EID_EARLY)
+    assert warnings.is_empty()
+    let def = moved(user, IDULFITRI)
+    let .Some(at) = next_occurrence(def, when("2027-03-01T00:00")) else { assert false; return }
+    assert at.start == when("2027-03-08T18:00") && at.end == when("2027-03-15T00:00")
+    assert !at.tentative
+    let evening = when("2027-03-08T20:00")
+    assert resolve(evening, with_file(EID_EARLY)).contains(IDULFITRI)
+    assert !resolve(evening, EventSettings.in_country("ID")).contains(IDULFITRI)
+    let .Some(other_year) = next_occurrence(def, when("2026-03-01T00:00")) else { assert false; return }
+    assert other_year.start == when("2026-03-20T18:00")
+}
+
+test "moving Eid carries Ramadan's end and the journey home" {
+    let (user, _) = UserEvents.parse(EID_EARLY)
+    let march = when("2027-03-01T00:00")
+    let .Some(eid) = window(moved(user, IDULFITRI), march) else { assert false; return }
+    assert eid.0 == when("2027-03-08T18:00")
+    assert window(moved(user, RAMADAN), march) == .Some((when("2027-02-07T18:00"), when("2027-03-08T18:00")))
+    assert window(moved(user, MUDIK), march) == .Some((when("2027-03-02T00:00"), when("2027-03-08T18:00")))
+    let (malaysia, _) = UserEvents.parse("[[move]]\nevent = \"my:eid_al_fitr\"\nyear = 2027\nshift = 1\n")
+    let .Some(fast) = window(moved(malaysia, "my:ramadan"), march) else { assert false; return }
+    assert fast.1 == when("2027-03-11T00:00")
+}
+
+test "shift and from pick the same row" {
+    let (by_from, _) = UserEvents.parse("[[move]]\nevent = \"idulfitri\"\nfrom = \"2027-03-11\"\nshift = -1\n")
+    let (by_year, _) = UserEvents.parse("[[move]]\nevent = \"id:idulfitri\"\nyear = 2027\nshift = -1\n")
+    assert by_from.days.is_empty() && by_year.days.is_empty()
+    assert by_from.moved.len() == 3 && by_year.moved.len() == 3
+    for i in 0..3u64 { assert by_from.moved[i] == by_year.moved[i] }
+}
+
+test "a second move starts from the first" {
+    let twice = "$EID_EARLY[[move]]\nevent = \"id:idulfitri\"\nyear = 2027\nshift = 2\n"
+    let (user, warnings) = UserEvents.parse(twice)
+    assert warnings.is_empty() && user.moved.len() == 3
+    let march = when("2027-03-01T00:00")
+    let .Some(eid) = window(moved(user, IDULFITRI), march) else { assert false; return }
+    let .Some(fast) = window(moved(user, RAMADAN), march) else { assert false; return }
+    assert eid.0 == when("2027-03-10T18:00") && fast.1 == eid.0
+}
+
+test "a move never bends the calculated years" {
+    let later = when("2029-01-01T00:00")
+    let .Some(plain) = next_occurrence(bundled(IDULFITRI), later) else { assert false; return }
+    for change in ["year = 2028\nshift = 1", "year = 2026\nshift = 2"] {
+        let settings = with_file("[[move]]\nevent = \"id:idulfitri\"\n$change\n")
+        let .Ok(eid) = settings.find(IDULFITRI) else { assert false; return }
+        assert eid != bundled(IDULFITRI)
+        let .Some(at) = next_occurrence(eid, later) else { assert false; return }
+        assert at.start == plain.start
+    }
+}
+
+test "bad moves warn and change nothing" {
+    let (user, warnings) = UserEvents.parse(
+        r#"
+        [[move]]
+        event = "christmas"
+        year = 2027
+        shift = 1
+
+        [[move]]
+        event = "eid_al_fitr"
+        year = 2027
+        shift = 1
+
+        [[move]]
+        event = "id:isra_mikraj"
+        year = 2027
+        shift = 1
+
+        [[move]]
+        event = "id:waisak"
+        year = 2027
+
+        [[move]]
+        event = "nonsense"
+        year = 2027
+        shift = 1
+
+        [[move]]
+        event = "id:idulfitri"
+        year = 2027
+        from = "2027-03-10"
+        shift = 1
+
+        [[move]]
+        event = "id:waisak"
+        year = 2027
+        shift = -9223372036854775808
+        "#
+    )
+    assert user.moved.is_empty()
+    let expected: [str; 7] = [
+        "only holidays that follow the moon",
+        "several countries",
+        "more than one date",
+        "exactly one of",
+        "unknown event",
+        "not both",
+        "more than a month",
+    ]
+    assert warnings.len() == expected.len()
+    for i in 0..expected.len() { assert warnings[i].contains(expected[i]) }
+    assert warnings[0].starts_with("events.toml: move 'christmas': ")
+}
+
+test "own days repeat yearly or happen once" {
+    let text = r#"
+        [[day]]
+        name = "Mum's birthday"
+        date = "03-14"
+        greeting = "Happy birthday, Mum · {since 1960}"
+        look = "candles+bunting"
+        icon = "cake"
+
+        [[day]]
+        name = "Moving day"
+        date = "2027-01-02"
+        days = 2
+        look = "fireworks"
+        "#
+    let (user, _) = UserEvents.parse(text)
+    assert user.days[0].id == "mums_birthday"
+    assert user.days[0].looks == [.Candles, .Bunting]
+    assert user.days[0].nerd_icon == 0xf00eb
+    assert user.days[1].greeting == "Moving day" && user.days[1].nerd_icon == 0xf09d3
+    let settings = with_file(text)
+    let birthday = resolve(when("2027-03-14T09:00"), settings)
+    assert greeting_words(birthday) == "Happy birthday, Mum · 67"
+    assert birthday.has(.Bunting)
+    assert resolve(when("2028-03-14T09:00"), settings).contains("mums_birthday")
+    assert resolve(when("2027-01-03T20:00"), settings).contains("moving_day")
+    assert !resolve(when("2028-01-03T20:00"), settings).contains("moving_day")
+}
+
+test "an own day greets before the holidays it shares" {
+    let settings = with_file("[[day]]\nname = \"Anniversary\"\ndate = \"08-17\"\n")
+    let both = resolve(when("2027-08-17T09:00"), settings)
+    assert both.contains(KEMERDEKAAN)
+    assert greeting_id(both) == "anniversary"
+    assert settings.find("anniversary") is .Ok(_)
+    assert format_listing(when("2027-08-01T00:00"), settings).contains("anniversary")
+}
+
+test "own days can be disabled by id" {
+    let (user, _) = UserEvents.parse("[[day]]\nname = \"Mum's birthday\"\ndate = \"03-14\"\n")
+    let (settings, warnings) = EventSettings.from_config(weathrz.config.EventsConfig { disable: ["mums_birthday"] }, user)
+    assert warnings.is_empty()
+    assert !settings.allows("mums_birthday") && settings.own_days == 1
+}
+
+test "bad days warn" {
+    let (user, warnings) = UserEvents.parse(
+        r#"
+        [[day]]
+        name = "christmas"
+        date = "12-25"
+
+        [[day]]
+        name = "Nope"
+        date = "02-30"
+
+        [[day]]
+        name = "Odd look"
+        date = "01-01"
+        look = "confetti"
+
+        [[day]]
+        name = "!!!"
+        date = "01-01"
+
+        [[day]]
+        name = "Ramadan"
+        date = "02-01"
+
+        [[day]]
+        name = "Escape"
+        date = "02-02"
+        icon = "1b"
+
+        [[day]]
+        name = "Someday"
+        date = "tomorrow"
+
+        [[day]]
+        name = "Forever"
+        date = "01-01"
+        days = 367
+        "#
+    )
+    assert user.days.is_empty()
+    let expected: [str; 8] = [
+        "'christmas' is taken",
+        "not a calendar day",
+        "unknown look 'confetti' (one of none, flag,",
+        "at least one letter or digit",
+        "'ramadan' is taken",
+        "icon '1b' is not one of cake,",
+        "neither MM-DD",
+        "must be 1 to 366",
+    ]
+    assert warnings.len() == expected.len()
+    for i in 0..expected.len() { assert warnings[i].contains(expected[i]) }
+}
+
+test "icons are names, characters or code points" {
+    for (text, expected) in [("fire", 0xf0eddu32), (" ★ ", 0x2605), ("f00eb", 0xf00eb), ("U+1F382", 0x1f382), ("0x2605", 0x2605)] {
+        assert (try { icon_named(text)? }) == .Ok(expected)
+    }
+    for text in ["", "cakes", "d800", "110000", "fffffffff", "20", "\u{85}"] { assert (try { icon_named(text)? }) is .Err(_) }
+}
+
+test "a broken file is one warning" {
+    for text in [
+        "[[day]]\nname = 3\n",
+        "[[party]]\nname = \"x\"\n",
+        "[[day]]\nname = \"x\"\n",
+        "[[day]]\nname = \"x\"\ndate = \"01-01\"\ncolour = \"red\"\n",
+        "[day]\nname = \"x\"\ndate = \"01-01\"\n",
+        "[[day]\n",
+    ] {
+        let (user, warnings) = UserEvents.parse(text)
+        assert user.days.is_empty() && user.moved.is_empty()
+        assert warnings.len() == 1 && warnings[0].starts_with("events.toml: ")
+    }
+}
+
+test "a missing file is silent" {
+    provide { std.sys.MemFs } {
+        let (user, warnings) = UserEvents.load("/nonexistent/weathr/events.toml")
+        assert user.days.is_empty() && user.moved.is_empty() && warnings.is_empty()
+    }
+}
+
+test "the example file loads cleanly when uncommented" {
+    let example = provide { std.sys.Host } { std.sys.Fs.read_text("events.example.toml") catch { _ => "" } }
+    let active = ""
+    for line in example.lines() {
+        let body = if line.starts_with("# ") { line[2..].clone() } else { line.clone() }
+        let key = body.split(" = ")[0].clone()
+        let is_setting = body.contains(" = ") && !key.contains(" ") && key == key.lower()
+        if body.starts_with("[[") || is_setting { active.push("$body\n") }
+    }
+    let (user, warnings) = UserEvents.parse(active)
+    assert warnings.is_empty()
+    assert user.days.len() == 2
+    assert user.moved.len() == 3
+}
+
+test "slugs are plain ids" {
+    assert slug("Mum's birthday") == "mums_birthday"
+    assert slug("  Hari Jadi -- Kota  ") == "hari_jadi_kota"
+    assert slug("Ünï") == "n"
+}

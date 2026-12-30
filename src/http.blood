@@ -1,0 +1,169 @@
+/// The app's only way onto the network: one HTTPS GET at a time.
+///
+/// `Http.Curl` runs the system `curl` program, which brings an audited TLS library and
+/// TLS 1.2, which two of the weather services still need. The whole request, secret headers
+/// included, goes to curl on stdin, so none of it shows up in the process list.
+namespace weathrz.http
+
+pub struct Request {
+    pub url: str
+    pub headers: Vec<(str, str)> = []
+    pub timeout_secs: u64 = 30
+    pub connect_secs: u64 = 10
+}
+
+pub struct Response {
+    pub status: u64
+    pub body: str
+}
+
+@derive(Eq, Show)
+pub enum Error {
+    /// The `curl` program is not installed.
+    NoCurl
+    Dns
+    Refused
+    Timeout
+    /// The request cannot be written down safely, or the task was cancelled.
+    Rejected { reason: str }
+    Other { reason: str }
+}
+
+const MAX_BODY_BYTES: u64 = 8_388_608
+const POLL_NS: u64 = 50_000_000
+const STATUS_DIGITS: u64 = 3
+
+pub fn Request.get(url: str) -> Request { Request { url: url.clone() } }
+
+pub fn Request.with_header(move r: Request, name: str, value: str) -> Request {
+    r.headers.push((name.clone(), value.clone()))
+    r
+}
+
+pub fn Request.with_timeouts(move r: Request, connect_secs: u64, timeout_secs: u64) -> Request {
+    Request { connect_secs, timeout_secs, ..r }
+}
+
+pub fn Response.is_success(r: Response) -> bool { r.status >= 200 && r.status < 300 }
+
+pub shareable service Http {
+    /// Answers any status the server sends; only a missing answer fails.
+    fn fetch(req: Request) -> Response fails { Error }
+}
+
+/// One `name = "value"` line of a curl config file.
+priv fn push_option(mut out: str, name: str, value: str) fails { Error } {
+    out.push(name)
+    out.push(" = \"")
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c < ' ' || c == 127 { fail .Rejected("a control character in the request") }
+    }
+    out.push(value.replace("\\", "\\\\").replace("\"", "\\\""))
+    out.push("\"\n")
+}
+
+/// The request as a curl config file.
+pub fn curl_config(req: Request) -> str fails { Error } {
+    if !req.url.starts_with("https://") { fail .Rejected("only https addresses are fetched") }
+    let out = "silent\nshow-error\nlocation\ngloboff\ncompressed\nmax-redirs = 10\nproto = \"=https\"\n"
+    // No curl version in the requests: only a `User-Agent` header the caller sets is sent.
+    out.push("user-agent = \"\"\n")
+    out.push("connect-timeout = ${req.connect_secs}\nmax-time = ${req.timeout_secs}\n")
+    out.push("max-filesize = $MAX_BODY_BYTES\n")
+    push_option(mut out, "url", req.url)?
+    for header in req.headers {
+        push_option(mut out, "header", "${header.0}: ${header.1}")?
+    }
+    out.push("write-out = \"%{http_code}\"\n")
+    out
+}
+
+/// What a failed curl run means. The numbers are curl's documented exit codes.
+pub fn curl_failure(code: i32, stderr: str) -> Error {
+    match code {
+        5 => .Dns
+        6 => .Dns
+        7 => .Refused
+        28 => .Timeout
+        _ => .Other(if stderr.trim().is_empty() { "curl exited with $code" } else { stderr.trim() })
+    }
+}
+
+/// Splits curl's output into the body and the status code written after it.
+pub fn split_status(output: str) -> Response fails { Error } {
+    if output.len() < STATUS_DIGITS { fail .Other("curl sent no status") }
+    let cut = output.len() - STATUS_DIGITS
+    if !output.is_char_boundary(cut) { fail .Other("curl sent no status") }
+    let status = std.num.parse_u64(output[cut..]) catch { _ => fail .Other("curl sent no status") }
+    Response { status, body: output[..cut].clone() }
+}
+
+pub layer Http.Curl: Http needs { std.sys.Process } {
+    fn fetch(req: Request) -> Response fails { Error } {
+        let config = curl_config(req)?
+        run_curl(config)?
+    }
+}
+
+priv fn io_failure(e: std.sys.IoError) -> Error {
+    if e.kind is .NotFound { .NoCurl } else { .Other("$e") }
+}
+
+priv fn run_curl(config: str) -> Response needs { std.sys.Process } fails { Error } {
+    let cmd = std.sys.command("curl")
+    // -q must come first: it keeps the user's own ~/.curlrc out of these requests.
+    cmd.args = ["-q", "--config", "-"]
+    let options = std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true,
+    }
+    let child = std.sys.spawn_io(cmd, options) catch { e => fail io_failure(e) }
+    let out = std.bytes.Bytes.new()
+    let fed = try { child.write_all(std.bytes.of_str(config))? }
+    child.close_stdin()
+    if fed is .Err(e) {
+        std.sys.IoChild.abort(move child)
+        fail io_failure(e)
+    }
+    loop (child: std.sys.IoChild = move child) {
+        let read = try child.read_stdout_within(mut out, POLL_NS)
+        let done = match read {
+            .Ok(n) => n == 0
+            .Err(e) => !(e.kind is .TimedOut)
+        }
+        if out.len() > MAX_BODY_BYTES + STATUS_DIGITS {
+            std.sys.IoChild.abort(move child)
+            fail .Other("the answer is too large")
+        }
+        let .Some(live) = std.sys.IoChild.abort_if_cancelled(move child) else {
+            fail .Rejected("cancelled")
+        }
+        if done {
+            let ended = std.sys.IoChild.close(move live) catch { e => fail io_failure(e) }
+            return match ended.status {
+                .Code(0) => split_status(out.to_str() catch { _ => fail .Other("the answer is not UTF-8") })?
+                .Code(n) => fail curl_failure(n.to_i32(), ended.stderr)
+                _ => fail .Other("curl was stopped")
+            }
+        }
+        continue(move live)
+    }
+}
+
+/// The body of a request that must succeed: any status outside 200 to 299 is a failure too.
+pub fn fetch_ok(req: Request) -> str needs { Http } fails { weathrz.error.NetworkError } {
+    let answer = Http.fetch(req) catch { e => fail weathrz.error.NetworkError.of(e, req.url, req.timeout_secs) }
+    if !answer.is_success() { fail .Http { url: req.url.clone(), status: answer.status } }
+    answer.body
+}
+
+/// Answers from a list of `(part of the url, status, body)`, first match first. A request
+/// that matches nothing fails like a refused connection.
+pub layer Http.Canned(move replies: Vec<(str, u64, str)>): Http {
+    fn fetch(req: Request) -> Response fails { Error } {
+        for reply in replies {
+            if req.url.contains(reply.0) { return Response { status: reply.1, body: reply.2.clone() } }
+        }
+        fail .Refused
+    }
+}

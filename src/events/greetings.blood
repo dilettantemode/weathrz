@@ -1,0 +1,117 @@
+/// The words for the holidays that are on.
+namespace weathrz.events
+
+const FIRST_DAYS: i64 = 3
+const GREETING_TURN_SECS: i64 = 10
+const ZODIAC: [str; 12] = [
+    "Rat", "Ox", "Tiger", "Rabbit", "Dragon", "Snake", "Horse", "Goat", "Monkey", "Rooster", "Dog", "Pig",
+]
+
+/// A holiday and what to say about it now.
+pub struct HolidayGreeting { pub def: EventDef, pub text: str }
+
+/// Every greeting for now, the most important first. On a day off, observances stay quiet.
+pub fn ActiveEvents.greetings(a: ActiveEvents) -> Vec<HolidayGreeting> {
+    let all: Vec<HolidayGreeting> = []
+    let day_off = false
+    for on in a.events {
+        if greeting_text(on.def, on.at, a.now, a.country) is .Some(text) {
+            if !on.def.observance && on.def.country() is .Some(_) { day_off = true }
+            all.push(HolidayGreeting { def: on.def.clone(), text: text.clone() })
+        }
+    }
+    if day_off { all.retain { greeting => !greeting.def.observance } }
+    all
+}
+
+/// The greeting to show now: several take turns, ten seconds each.
+pub fn ActiveEvents.greeting(a: ActiveEvents) -> Option<HolidayGreeting> { a.greeting_turning_every(GREETING_TURN_SECS) }
+
+pub fn ActiveEvents.greeting_turning_every(a: ActiveEvents, seconds: i64) -> Option<HolidayGreeting> {
+    let all = a.greetings()
+    if all.is_empty() { return .None }
+    let turn = weathrz.util.div_floor(a.now.seconds(), std.num.max(seconds, 1)).to_u64() % all.len()
+    all.try_remove(turn)
+}
+
+/// What to say about a holiday during `at`, or nothing when it has no words for `now`.
+pub fn greeting_text(def: EventDef, at: Occurrence, now: weathrz.time.Civil, country: Option<str>) -> Option<str> {
+    if def.id == NEW_YEAR { return .Some(new_year_text(now)) }
+    // Russia and Ethiopia keep Christmas in January, as a day of their own.
+    if def.id == CHRISTMAS {
+        return if country is .Some("RU") || country is .Some("ET") { .None } else { .Some(weathrz.text.MERRY_CHRISTMAS) }
+    }
+    if def.greeting.is_empty() { return .None }
+    let since = now.since(at.start)
+    let eve = since < EVE_HOURS * weathrz.time.HOUR
+    let first_days = since < EVE_HOURS * weathrz.time.HOUR + FIRST_DAYS * weathrz.time.DAY
+    if eve && (def.id == IDULFITRI || def.id == IDULADHA) { return .Some(weathrz.text.TAKBIRAN_NIGHT) }
+    if def.id == IMLEK {
+        if eve { return .Some(weathrz.text.CHINESE_NEW_YEARS_EVE) }
+        if !first_days { return if at.end.since(now) <= weathrz.time.DAY { .Some(weathrz.text.CAP_GO_MEH) } else { .None } }
+    }
+    if def.looks.contains(.Ramadan) && !first_days { return .None }
+    let year = at.start.plus(EVE_HOURS * weathrz.time.HOUR).year()
+    let words = def.greeting
+        .replace("{era}", "${at.era}")
+        .replace("{animal}", zodiac(year, def.country() == .Some("vn")))
+    .Some(with_years(words, year))
+}
+
+/// A countdown on the last evening of the year, a wish after it.
+priv fn new_year_text(now: weathrz.time.Civil) -> str {
+    let year = now.year()
+    if now.month() != 12 { return weathrz.text.HAPPY_NEW_YEAR.replace("{year}", "$year") }
+    let this_minute = weathrz.util.div_floor(now.ms, weathrz.time.MINUTE)
+    let minutes = weathrz.time.Civil.of(year + 1, 1, 1, 0, 0).ms / weathrz.time.MINUTE - this_minute
+    let left = "${weathrz.util.zeros((minutes / 60).to_u64(), 2)}:${weathrz.util.zeros((minutes % 60).to_u64(), 2)}"
+    weathrz.text.NEW_YEAR_COUNTDOWN.replace("{year}", "${year + 1}").replace("{time}", left)
+}
+
+/// The animal of the lunar year; Vietnam has a cat where the others have a rabbit.
+priv fn zodiac(year: i32, vietnamese: bool) -> str {
+    let animal = ZODIAC[weathrz.util.mod_floor(year.to_i64() - 4, 12).to_u64()]
+    if vietnamese && animal == "Rabbit" { "Cat" } else { animal }
+}
+
+priv fn ordinal(n: i64) -> str {
+    let teens = n % 100 >= 11 && n % 100 <= 13
+    let suffix = match n % 10 { 1 if !teens => "st", 2 if !teens => "nd", 3 if !teens => "rd", _ => "th" }
+    "$n$suffix"
+}
+
+/// Fills `{since 1945}` with the years since then, and `{nth since 1945}` with them as an ordinal.
+priv fn with_years(text: str, year: i32) -> str {
+    let out = ""
+    let at: u64 = 0
+    while (try text.find_from("{", at)).ok() is .Some(open) {
+        out.push(text[at..open])
+        let close = text.find_from("}", open) catch { _ => text.len() }
+        let years: Option<str> = if close < text.len() { years_in(text[open + 1..close], year) } else { .None }
+        if years is .Some(filled) {
+            out.push(filled)
+            at = close + 1
+        } else {
+            out.push("{")
+            at = open + 1
+        }
+    }
+    out.push(text[at..])
+    out
+}
+
+priv fn years_in(inside: str, year: i32) -> Option<str> {
+    let nth = inside.starts_with("nth ")
+    let rest = if nth { inside[4..].clone() } else { inside.clone() }
+    if !rest.starts_with("since ") { return .None }
+    let base = std.num.parse_i32(rest[6..].trim()) catch { _ => return .None }
+    let years = year.to_i64() - base.to_i64()
+    .Some(if nth { ordinal(years) } else { "$years" })
+}
+
+/// The part before the dot, for a narrow bar, when the holiday's greeting has one.
+pub fn short_greeting(def: EventDef, text: str) -> Option<str> {
+    if !def.greeting.contains(" · ") { return .None }
+    let at = text.find(" · ") catch { _ => return .None }
+    .Some(text[..at].clone())
+}

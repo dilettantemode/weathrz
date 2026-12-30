@@ -1,0 +1,47 @@
+/// A set to try one animation on without the rest of the app: used by tests and frame comparisons.
+namespace weathrz.animation
+
+pub struct Stage {
+    pub state: weathrz.app_state.AppState
+    pub colors: weathrz.theme.ElementColors
+    pub events: weathrz.events.ActiveEvents
+    pub size: Size
+    pub horizon_y: u16
+    pub skyline_y: u16
+    pub show_leaves: bool = false
+    pub chimney: Option<weathrz.scene.Point> = Option<weathrz.scene.Point>.None
+    pub door: Option<weathrz.scene.DoorAnchor> = Option<weathrz.scene.DoorAnchor>.None
+    pub now_ns: u64 = 0
+}
+
+/// A clear day over an 80 by 24 pane's worth of defaults, with every element white.
+pub fn Stage.new(width: u16, height: u16) -> Stage {
+    let place = weathrz.weather.WeatherLocation { latitude: 0.0, longitude: 0.0 }
+    Stage {
+        state: weathrz.app_state.AppState.new(place),
+        colors: weathrz.theme.ElementColors.from_lookup { _ => Vec.filled(6, weathrz.render.Color.White) },
+        events: weathrz.events.ActiveEvents.none(),
+        size: Size { width, height },
+        horizon_y: weathrz.util.less16(height, 7),
+        skyline_y: height / 2,
+    }
+}
+
+pub fn Stage.context(s: Stage) -> FrameContext {
+    FrameContext {
+        size: s.size, horizon_y: s.horizon_y, skyline_y: s.skyline_y,
+        conditions: s.state.weather_conditions, state: s.state, show_leaves: s.show_leaves,
+        chimney: s.chimney, door: s.door, colors: s.colors, events: s.events, now_ns: s.now_ns,
+    }
+}
+
+/// Moves `system` by one frame and draws it on a cleared renderer, if it is active.
+pub fn play<S: System>(mut system: S, stage: Stage, mut rng: weathrz.rng.Rng, mut r: weathrz.render.Renderer) {
+    let ctx = stage.context()
+    r.clear()
+    if !system.is_active(ctx) { return }
+    let commands = FrameCommands {}
+    system.update(ctx, mut rng, mut commands)
+    system.render(mut r, ctx)
+    if commands.flash_screen { r.flash_screen(ctx.colors.lightning[0]) }
+}

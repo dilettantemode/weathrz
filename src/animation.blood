@@ -1,0 +1,116 @@
+/// What everything that moves in the scene has in common.
+namespace weathrz.animation
+
+@derive(Copy, Eq, Show)
+pub enum RenderLayer {
+    /// Behind the house.
+    Background
+    /// On and around the house.
+    PostScene
+    /// In front of everything.
+    Foreground
+}
+
+@derive(Copy, Eq, Show)
+pub struct Size { pub width: u16, pub height: u16 }
+
+@derive(Copy, Eq)
+pub struct Wind { pub speed_kmh: f32, pub direction_deg: f32 }
+
+/// What a system asks of the whole frame.
+pub struct FrameCommands { pub flash_screen: bool = false }
+
+/// Everything a system may look at while it moves and draws.
+pub struct FrameContext {
+    pub size: Size
+    pub horizon_y: u16
+    pub skyline_y: u16
+    pub conditions: weathrz.weather.WeatherConditions
+    pub state: view weathrz.app_state.AppState
+    pub show_leaves: bool
+    pub chimney: Option<weathrz.scene.Point>
+    pub door: Option<weathrz.scene.DoorAnchor>
+    pub colors: view weathrz.theme.ElementColors
+    pub events: view weathrz.events.ActiveEvents
+    /// A clock that only runs forward, for motion measured in real time.
+    pub now_ns: u64
+}
+
+/// One moving thing. `update` moves it by a frame, `render` draws it.
+pub trait System {
+    /// Unique, and the name `hide` uses.
+    fn id(s: Self) -> str
+    fn layer(s: Self) -> RenderLayer
+    /// The id of a system in the same layer that must be drawn after this one.
+    fn drawn_before(s: Self) -> Option<str> { .None }
+    fn is_active(s: Self, ctx: FrameContext) -> bool { true }
+    fn on_resize(mut s: Self, size: Size) {}
+    fn on_wind(mut s: Self, wind: Wind) {}
+    fn on_rain_intensity(mut s: Self, intensity: weathrz.weather.RainIntensity) {}
+    fn on_snow_intensity(mut s: Self, intensity: weathrz.weather.SnowIntensity) {}
+    fn on_fog_intensity(mut s: Self, intensity: weathrz.weather.FogIntensity) {}
+    fn on_moon_phase(mut s: Self, phase: f64) {}
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands)
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext)
+}
+
+/// The top rows belong to the status bar.
+pub const SKY_TOP: u16 = 3
+
+/// The rows open to flyers: under the status bar, above the roof.
+@derive(Copy, Eq, Show)
+pub struct SkyBand { pub top: u16, pub bottom: u16 }
+
+pub fn SkyBand.below_hud(skyline_y: u16) -> SkyBand {
+    SkyBand { top: SKY_TOP, bottom: std.num.max(skyline_y, SKY_TOP) }
+}
+
+pub fn SkyBand.height(b: SkyBand) -> u16 { b.bottom - b.top }
+
+priv fn drawn(rows: [str], row: u64, column: u64) -> bool {
+    if row >= rows.len() { return false }
+    match weathrz.util.char_at(rows[row], column) { .Some(ch) => ch != ' ', .None => false }
+}
+
+/// Whether a low or high stroke ends the picture there, with nothing beyond it.
+pub fn bare_edge(rows: [str], index: u64, column: u64, ch: u32) -> bool {
+    match ch {
+        '_' | '.' | ',' => index == 0 || !drawn(rows, index - 1, column)
+        '\'' | '`' | '"' => !drawn(rows, index + 1, column)
+        _ => false
+    }
+}
+
+/// Which cells of a picture are inside its outline, blanks included.
+pub fn solid_cells(rows: [str]) -> Vec<Vec<bool>> {
+    let grid: Vec<Vec<u32>> = []
+    let width: u64 = 0
+    for row in rows {
+        let chars = weathrz.util.chars(row)
+        width = std.num.max(width, chars.len())
+        grid.push(move chars)
+    }
+    let height = grid.len()
+    // One blank cell all round, so the flood can walk around the picture.
+    let wide = width + 2
+    let outside = Vec.filled(wide * (height + 2), false)
+    let stack: Vec<(u64, u64)> = [(0, 0)]
+    while stack.try_pop() is .Some(at) {
+        let (x, y) = at
+        if outside[y * wide + x] { continue }
+        let inner = x > 0 && y > 0 && x <= width && y <= height
+        if inner && x <= grid[y - 1].len() && grid[y - 1][x - 1] != ' ' { continue }
+        outside[y * wide + x] = true
+        if x > 0 { stack.push((x - 1, y)) }
+        if y > 0 { stack.push((x, y - 1)) }
+        if x <= width { stack.push((x + 1, y)) }
+        if y <= height { stack.push((x, y + 1)) }
+    }
+    let out: Vec<Vec<bool>> = []
+    for y in 0..height {
+        let row: Vec<bool> = []
+        for x in 0..width { row.push(!outside[(y + 1) * wide + x + 1]) }
+        out.push(move row)
+    }
+    out
+}

@@ -1,0 +1,94 @@
+/// The colours of a painted sky, row by row, from the sun's height and the weather.
+namespace weathrz.scene
+
+const SKY_NIGHT_DEG: f64 = -12.0
+const SKY_DAY_DEG: f64 = 20.0
+
+/// A sun height with the colours at the top of the sky and at the horizon.
+@derive(Copy)
+struct SkyStop { deg: f64, top: weathrz.render.Rgb, horizon: weathrz.render.Rgb }
+
+const SKY_STOPS: [SkyStop; 4] = [
+    SkyStop {
+        deg: SKY_NIGHT_DEG,
+        top: weathrz.render.Rgb { r: 10, g: 14, b: 30 },
+        horizon: weathrz.render.Rgb { r: 22, g: 28, b: 52 },
+    },
+    SkyStop {
+        deg: -4.0,
+        top: weathrz.render.Rgb { r: 16, g: 20, b: 46 },
+        horizon: weathrz.render.Rgb { r: 58, g: 38, b: 74 },
+    },
+    SkyStop {
+        deg: 6.0,
+        top: weathrz.render.Rgb { r: 24, g: 36, b: 76 },
+        horizon: weathrz.render.Rgb { r: 112, g: 66, b: 54 },
+    },
+    SkyStop {
+        deg: SKY_DAY_DEG,
+        top: weathrz.render.Rgb { r: 22, g: 52, b: 98 },
+        horizon: weathrz.render.Rgb { r: 52, g: 96, b: 142 },
+    },
+]
+
+priv fn blend_channel(a: u8, b: u8, amount: f64) -> u8 {
+    (a.to_f64() + (b.to_f64() - a.to_f64()) * amount).round().to_u8()
+}
+
+priv fn blend(from: weathrz.render.Rgb, to: weathrz.render.Rgb, amount: f64) -> weathrz.render.Rgb {
+    weathrz.render.Rgb {
+        r: blend_channel(from.r, to.r, amount),
+        g: blend_channel(from.g, to.g, amount),
+        b: blend_channel(from.b, to.b, amount),
+    }
+}
+
+/// The top and horizon colours for a sun this high.
+priv fn sky_ends(elevation: f64) -> (weathrz.render.Rgb, weathrz.render.Rgb) {
+    let deg = std.num.clamp(elevation, SKY_NIGHT_DEG, SKY_DAY_DEG)
+    let upper: u64 = 1
+    while SKY_STOPS[upper].deg < deg { upper += 1 }
+    let low = SKY_STOPS[upper - 1]
+    let high = SKY_STOPS[upper]
+    let amount = (deg - low.deg) / (high.deg - low.deg)
+    (blend(low.top, high.top, amount), blend(low.horizon, high.horizon, amount))
+}
+
+priv fn grey_share(condition: weathrz.weather.WeatherCondition) -> f64 {
+    match condition {
+        .Clear => 0.0
+        .PartlyCloudy => 0.15
+        .Cloudy => 0.35
+        .Fog => 0.8
+        _ => 0.55
+    }
+}
+
+priv fn greyed(c: weathrz.render.Rgb, share: f64) -> weathrz.render.Rgb {
+    let level = (0.3 * c.r.to_f64() + 0.59 * c.g.to_f64() + 0.11 * c.b.to_f64()).round().to_u8()
+    blend(c, weathrz.render.Rgb { r: level, g: level, b: level }, share)
+}
+
+/// One colour a row, `Reset` from the horizon down. Without a sun height, plain day or night.
+pub fn sky_rows(
+    height: u16,
+    horizon: u16,
+    sun_elevation: Option<f64>,
+    is_day: bool,
+    condition: weathrz.weather.WeatherCondition,
+) -> Vec<weathrz.render.Color> {
+    let (top, low) = sky_ends(sun_elevation ?? (if is_day { SKY_DAY_DEG } else { SKY_NIGHT_DEG }))
+    let share = grey_share(condition)
+    let span = std.num.max(weathrz.util.less16(horizon, 1), 1).to_f64()
+    let rows: Vec<weathrz.render.Color> = Vec.with_capacity(height.to_u64())
+    for y in 0..height {
+        if y >= horizon {
+            rows.push(.Reset)
+            continue
+        }
+        let depth = y.to_f64() / span
+        let c = greyed(blend(top, low, depth * depth), share)
+        rows.push(.Rgb { r: c.r, g: c.g, b: c.b })
+    }
+    rows
+}

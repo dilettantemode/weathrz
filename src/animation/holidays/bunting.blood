@@ -1,0 +1,41 @@
+/// Red and white pennants along the eave and the veranda.
+namespace weathrz.animation
+
+pub const BUNTING_ID: str = "holiday_bunting"
+
+const PENNANT: u32 = 'v'
+const PENNANT_LETTERS: [u32; 2] = ['r', 'f']
+
+pub struct Bunting {
+    /// Where the pennants hang, counted from the top left of the house.
+    priv hooks: Vec<weathrz.scene.Point>
+}
+
+pub fn Bunting.new() -> Bunting { Bunting { hooks: weathrz.scene.house_light_spots(0, 0) } }
+
+priv fn placed_pennants(hooks: [weathrz.scene.Point], door: weathrz.scene.DoorAnchor, size: Size) -> Vec<Placed> {
+    let left = weathrz.util.less16(door.x, weathrz.scene.DOOR_X_OFFSET)
+    let top = weathrz.util.less16(door.ground_y, weathrz.scene.HOUSE_HEIGHT)
+    let out: Vec<Placed> = []
+    for i in 0..hooks.len() {
+        let x = (left + hooks[i].x).to_i32()
+        let y = (top + hooks[i].y).to_i32()
+        push_placed(mut out, x, y, PENNANT, PENNANT_LETTERS[i % PENNANT_LETTERS.len()], size)
+    }
+    out
+}
+
+pub impl System for Bunting {
+    fn id(s: Self) -> str { BUNTING_ID }
+
+    fn layer(s: Self) -> RenderLayer { .PostScene }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool { ctx.events.has(.Bunting) && ctx.door.is_some() }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {}
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        let .Some(door) = ctx.door else { return }
+        draw_placed(mut r, placed_pennants(s.hooks, door, ctx.size), ctx.colors.palette)
+    }
+}

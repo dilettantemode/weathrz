@@ -1,0 +1,88 @@
+/// Fireflies over the grass on a warm, dry night.
+namespace weathrz.animation
+
+const FIREFLY_ROWS: u16 = 8
+const FIREFLY_CHANCE: f32 = 0.01
+const FIREFLY_TURN_CHANCE: f32 = 0.02
+
+@derive(Copy)
+struct Firefly { x: f32, y: f32, vx: f32, vy: f32, glow_phase: f32, glow_speed: f32, brightness: u8 = 0 }
+
+pub struct Fireflies { priv flies: Vec<Firefly> }
+
+pub fn Fireflies.new(_width: u16, _height: u16) -> Fireflies { Fireflies { flies: [] } }
+
+priv fn most_fireflies(width: u16) -> u64 { std.num.max(3, width / 15).to_u64() }
+
+/// The highest and lowest row fireflies visit.
+priv fn firefly_rows(horizon_y: u16) -> (f32, f32) {
+    (weathrz.util.less16(horizon_y, FIREFLY_ROWS).to_f32(), weathrz.util.less16(horizon_y, 1).to_f32())
+}
+
+priv fn new_firefly(width: u16, horizon_y: u16, mut rng: weathrz.rng.Rng) -> Firefly {
+    let (top, bottom) = firefly_rows(horizon_y)
+    let x = rng.unit() * width.to_f32()
+    let y = top + rng.unit() * (bottom - top)
+    let vx = (rng.unit() - 0.5) * 0.3
+    let vy = (rng.unit() - 0.5) * 0.2
+    let glow_speed = 0.1 + rng.unit() * 0.15
+    Firefly { x, y, vx, vy, glow_speed, glow_phase: rng.unit() * std.f32.PI * 2.0 }
+}
+
+priv fn fly_about(mut fly: Firefly, width: f32, rows: (f32, f32), mut rng: weathrz.rng.Rng) {
+    fly.x += fly.vx
+    fly.y += fly.vy
+    if rng.unit() < FIREFLY_TURN_CHANCE {
+        fly.vx = (rng.unit() - 0.5) * 0.3
+        fly.vy = (rng.unit() - 0.5) * 0.2
+    }
+    if fly.x < 0.0 {
+        fly.x = width
+    } else if fly.x > width {
+        fly.x = 0.0
+    }
+    if fly.y < rows.0 {
+        fly.y = rows.0
+        fly.vy = fly.vy.abs()
+    } else if fly.y > rows.1 {
+        fly.y = rows.1
+        fly.vy = -fly.vy.abs()
+    }
+    fly.glow_phase += fly.glow_speed
+    if fly.glow_phase > std.f32.TAU { fly.glow_phase -= std.f32.TAU }
+    fly.brightness = ((weathrz.libm.sin(fly.glow_phase) + 1.0) / 2.0 * 255.0).to_u8()
+}
+
+/// 0 for the brightest glow, 3 for one that cannot be seen.
+priv fn glow_step(brightness: u8) -> u64 {
+    if brightness > 200 { 0 } else if brightness > 128 { 1 } else if brightness > 64 { 2 } else { 3 }
+}
+
+pub impl System for Fireflies {
+    fn id(s: Self) -> str { "fireflies" }
+
+    fn layer(s: Self) -> RenderLayer { .Background }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool { ctx.state.should_show_fireflies() }
+
+    fn on_resize(mut s: Self, size: Size) { s.flies.truncate(most_fireflies(size.width)) }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {
+        let width = ctx.size.width
+        let rows = firefly_rows(ctx.horizon_y)
+        for fly in mut s.flies { fly_about(mut fly, width.to_f32(), rows, mut rng) }
+        if s.flies.len() < most_fireflies(width) && rng.unit() < FIREFLY_CHANCE {
+            s.flies.push(new_firefly(width, ctx.horizon_y, mut rng))
+        }
+    }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        for fly in s.flies {
+            let step = glow_step(fly.brightness)
+            if step == 3 { continue }
+            let .Some((x, y)) = cell_under(fly.x, fly.y) else { continue }
+            let ch: u32 = match step { 0 => '*', 1 => '.', _ => '·' }
+            r.render_char(x, y, ch, ctx.colors.fireflies[step])
+        }
+    }
+}

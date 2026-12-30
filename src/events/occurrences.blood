@@ -1,0 +1,159 @@
+/// From the rule or table of a holiday to the times it comes round.
+namespace weathrz.events
+
+const EVE_HOURS: i64 = 6
+/// The hour written for "at sunset" where the place is not known.
+const SUNSET_STAND_IN_HOUR: u32 = 18
+/// A real sunset farther than this from that hour is left out.
+const SUNSET_REACH_HOURS: i64 = 6
+const STAR_AND_CRESCENT: u32 = 0xf0979
+const RAMADAN_CRESCENT: u32 = 0xf0f67
+const YEARS_SEARCHED: i32 = 8
+
+/// Easter Sunday in the western churches.
+pub fn easter(year: i32) -> Option<std.time.Date> {
+    let a = year % 19
+    let b = year / 100
+    let c = year % 100
+    let g = (b - (b + 8) / 25 + 1) / 3
+    let h = (19 * a + b - b / 4 - g + 15) % 30
+    let l = (32 + 2 * (b % 4) + 2 * (c / 4) - h - c % 4) % 7
+    let m = (a + 11 * h + 22 * l) / 451
+    let n = h + l - 7 * m + 114
+    weathrz.time.day(year, (n / 31).to_u32(), (n % 31 + 1).to_u32())
+}
+
+/// Easter Sunday in the Orthodox churches, on today's calendar.
+pub fn orthodox_easter(year: i32) -> Option<std.time.Date> {
+    let d = (19 * (year % 19) + 15) % 30
+    let e = (2 * (year % 4) + 4 * (year % 7) - d + 34) % 7
+    let n = d + e + 114
+    .Some(std.time.add_days(weathrz.time.day(year, (n / 31).to_u32(), (n % 31 + 1).to_u32())?, 13))
+}
+
+priv fn equinox_day(year: i32, season: Season) -> Option<std.time.Date> {
+    let since = (year - 1980).to_f64()
+    let (month, base): (u32, f64) = match season { .Spring => (3, 20.8431), .Autumn => (9, 23.2488) }
+    weathrz.time.day(year, month, (base + 0.242194 * since - (since / 4.0).floor()).floor().to_u32())
+}
+
+/// Days forward from one weekday to the next time it is another.
+priv fn weekdays_until(from: std.time.Weekday, to: std.time.Weekday) -> i64 {
+    weathrz.util.mod_floor(weekday_number(to) - weekday_number(from), 7)
+}
+
+priv fn weekday_number(day: std.time.Weekday) -> i64 {
+    match day { .Mon => 0, .Tue => 1, .Wed => 2, .Thu => 3, .Fri => 4, .Sat => 5, .Sun => 6 }
+}
+
+/// The day a rule falls on in a year, if it does.
+pub fn rule_day(rule: DayRule, year: i32) -> Option<std.time.Date> {
+    match rule {
+        .Fixed { month, day } => weathrz.time.day(year, month, day)
+        .Nth { month, weekday, n } => {
+            let first = weathrz.time.day(year, month, 1)?
+            let at = std.time.add_days(first, weekdays_until(std.time.weekday(first), weekday) + (n.to_i64() - 1) * 7)
+            if at.month == first.month { .Some(at) } else { .None }
+        }
+        .Last { month, weekday } => {
+            let last = std.time.add_days(std.time.add_months(weathrz.time.day(year, month, 1)?, 1), -1)
+            .Some(std.time.add_days(last, -weekdays_until(weekday, std.time.weekday(last))))
+        }
+        .Easter(offset) => .Some(std.time.add_days(easter(year)?, offset))
+        .Orthodox(offset) => .Some(std.time.add_days(orthodox_easter(year)?, offset))
+        .Equinox(season) => equinox_day(year, season)
+    }
+}
+
+priv fn moment_in(year: i32, at: Moment) -> Option<weathrz.time.Civil> {
+    .Some(weathrz.time.Civil.at(weathrz.time.day(year, at.month, at.day)?, at.hour, 0, 0))
+}
+
+priv fn yearly_in(start: Moment, end: Moment, showcase: Moment, year: i32) -> Option<Occurrence> {
+    let begins = moment_in(year, start)?
+    let ends = moment_in(year, end)?
+    let shows = moment_in(year, showcase)?
+    .Some(Occurrence {
+        start: begins,
+        end: if ends < begins { moment_in(year + 1, end)? } else { ends },
+        showcase: if shows < begins { moment_in(year + 1, showcase)? } else { shows },
+    })
+}
+
+priv fn ruled_in(rule: DayRule, days: i64, eve: bool, showcase_hour: i64, year: i32) -> Option<Occurrence> {
+    let day = weathrz.time.Civil.at(rule_day(rule, year)?, 0, 0, 0)
+    .Some(Occurrence {
+        start: if eve { day.plus(-EVE_HOURS * weathrz.time.HOUR) } else { day },
+        end: day.plus(days * weathrz.time.DAY),
+        showcase: day.plus(showcase_hour * weathrz.time.HOUR),
+    })
+}
+
+/// The first time round that is not over at `now`: the one that is on, or the next.
+pub fn next_occurrence(def: EventDef, now: weathrz.time.Civil) -> Option<Occurrence> {
+    if def.dates is .Listed { dates, showcase_hours, bundled } {
+        for row in dates { if now < row.end { return .Some(row.occurrence(showcase_hours)) } }
+        return reckoned_after(def, if bundled.is_empty() { dates } else { bundled }, showcase_hours, now)
+    }
+    let this_year = now.year()
+    for year in this_year - 1..this_year + YEARS_SEARCHED + 1 {
+        let found: Option<Occurrence> = match def.dates {
+            .Yearly { start, end, showcase } => yearly_in(start, end, showcase, year)
+            .Rule { rule, days, eve, showcase_hour } => ruled_in(rule, days, eve, showcase_hour, year)
+            .Listed { .. } => .None
+        }
+        if found is .Some(at) && now < at.end { return found }
+    }
+    .None
+}
+
+pub fn Dated.occurrence(row: Dated, showcase_hours: i64) -> Occurrence {
+    Occurrence {
+        start: row.start,
+        end: row.end,
+        showcase: row.start.plus(showcase_hours * weathrz.time.HOUR),
+        era: row.era,
+        tentative: row.tentative,
+    }
+}
+
+/// Islamic days, and the journey home that ends with one, begin and end when the sun sets.
+priv fn follows_sunset(def: EventDef) -> bool {
+    def.nerd_icon == STAR_AND_CRESCENT || def.nerd_icon == RAMADAN_CRESCENT || def.id == MUDIK
+}
+
+/// The first sunset after noon on that day, on local clocks.
+pub fn local_sunset(place: Place, date: std.time.Date, zone: weathrz.clock.Zone) -> Option<weathrz.time.Civil> {
+    let noon = weathrz.time.Civil.at(date, 12, 0, 0)
+    let offset = zone.offset_at(noon)
+    .Some(weathrz.astro.sunset_after(place.latitude, place.longitude, noon.to_utc(offset))?.to_civil(offset))
+}
+
+priv fn at_sunset(at: weathrz.time.Civil, place: Place, zone: weathrz.clock.Zone) -> weathrz.time.Civil {
+    if at.hour() != SUNSET_STAND_IN_HOUR || at.minute() != 0 { return at }
+    let sunset = local_sunset(place, at.date(), zone) ?? at
+    if sunset.since(at).abs() <= SUNSET_REACH_HOURS * weathrz.time.HOUR { sunset } else { at }
+}
+
+/// `next_occurrence`, with the start and end moved from six o'clock to the sunset. A sunset may
+/// fall later than the written end, so the search starts a little before `now`.
+priv fn sunset_occurrence(def: EventDef, now: weathrz.time.Civil, place: Place, zone: weathrz.clock.Zone) -> Option<Occurrence> {
+    let from = now.plus(-(SUNSET_REACH_HOURS + 1) * weathrz.time.HOUR)
+    for _ in 0..4u64 {
+        let found = next_occurrence(def, from)?
+        let end = at_sunset(found.end, place, zone)
+        if now < end { return .Some(Occurrence { start: at_sunset(found.start, place, zone), end, ..found }) }
+        from = found.end
+    }
+    .None
+}
+
+/// The moment that shows a holiday best, this time round or the next.
+pub fn showcase_after(def: EventDef, now: weathrz.time.Civil) -> Option<weathrz.time.Civil> {
+    .Some(next_occurrence(def, now)?.showcase)
+}
+
+/// From seven in the evening of 24 December to five the next morning.
+pub fn is_christmas_eve_night(now: weathrz.time.Civil) -> bool {
+    now.month() == 12 && ((now.day() == 24 && now.hour() >= 19) || (now.day() == 25 && now.hour() < 5))
+}

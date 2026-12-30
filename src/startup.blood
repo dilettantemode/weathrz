@@ -1,0 +1,292 @@
+/// What happens between the command line and the first frame: where the weather is for, what the
+/// flags change, and what the user is told.
+namespace weathrz.startup
+
+const LOAD_HELP: str = "
+Fix or recreate it at:
+  Linux: ~/.config/weathrz/config.toml (or $$XDG_CONFIG_HOME/weathrz/config.toml)
+  macOS: ~/Library/Application Support/weathrz/config.toml
+
+Example config.toml:
+  [location]
+  latitude = 52.52
+  longitude = 13.41
+  auto = false  # Set to true to auto-detect location
+"
+
+/// Where the coordinates come from, in words, and the place when the user named one.
+@derive(Eq)
+pub struct Origin {
+    pub source: str
+    pub place: Option<weathrz.places.Place> = Option<weathrz.places.Place>.None
+}
+
+/// The user's settings. When the file is no good, says so with an example and uses the defaults.
+pub fn load_config() -> weathrz.config.Config needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+    weathrz.config.Config.load() catch {
+        e => {
+            std.sys.Stdio.eprintln("Error loading config: $e\n$LOAD_HELP")
+            weathrz.config.Config {}
+        }
+    }
+}
+
+priv fn info(config: weathrz.config.Config, message: str) needs { std.sys.Stdio } {
+    if !config.silent { std.sys.Stdio.write_out(std.bytes.of_str("$message\n")) ?? () }
+}
+
+priv fn from_env() -> bool needs { std.sys.Env } {
+    std.sys.Env.var(weathrz.config.ENV_LATITUDE) is .Some(_) || std.sys.Env.var(weathrz.config.ENV_LONGITUDE) is .Some(_)
+}
+
+priv fn is_berlin(at: weathrz.config.Location) -> bool {
+    at.latitude == weathrz.config.DEFAULT_LATITUDE && at.longitude == weathrz.config.DEFAULT_LONGITUDE
+}
+
+/// `52.5200, 13.4100`
+priv fn coordinates(latitude: f64, longitude: f64) -> str {
+    "${weathrz.util.fixed(latitude, 4)}, ${weathrz.util.fixed(longitude, 4)}"
+}
+
+/// The place in words that the user asked for, and where they wrote it.
+priv fn place_query(cli: weathrz.cli.Cli, config: weathrz.config.Config, env: bool) -> Option<(str, str)> {
+    let (source, query) = match cli.location {
+        .Some(asked) => ("--location", asked.clone())
+        .None if env => return .None
+        .None => ("name in config.toml", config.location.name.clone()?)
+    }
+    if query.trim().is_empty() { .None } else { .Some((source, query)) }
+}
+
+priv fn source_of(cli: weathrz.cli.Cli, config: weathrz.config.Config, env: bool) -> str {
+    if env { return "WEATHR_LATITUDE / WEATHR_LONGITUDE" }
+    if config.location.auto || cli.auto_location { return "your IP address (ipinfo.io)" }
+    if is_berlin(config.location) { "the default (Berlin)" } else { "latitude/longitude in config.toml" }
+}
+
+/// Looks up the place that `--location` or the settings name, and moves the settings there.
+pub fn find_place(cli: weathrz.cli.Cli, mut config: weathrz.config.Config) -> Origin
+    needs { weathrz.http.Http, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+{
+    let env = from_env()
+    let origin = Origin { source: source_of(cli, config, env) }
+    let .Some((source, query)) = place_query(cli, config, env) else { return origin }
+    match weathrz.places.resolve(query) {
+        .Ok(place) => {
+            config.location.latitude = place.latitude
+            config.location.longitude = place.longitude
+            config.location.auto = false
+            config.location.city = if weathrz.places.parse_coordinates(query) is .Some(_) { .None } else { .Some(place.name.clone()) }
+            Origin { source, place: .Some(place.clone()) }
+        }
+        .Err(message) => {
+            std.sys.Stdio.eprintln("Warning: $message; using the configured location.")
+            origin
+        }
+    }
+}
+
+/// The settings with the flags on top. A flag can only turn something on.
+priv fn with_flags(move config: weathrz.config.Config, cli: weathrz.cli.Cli, env: bool) -> weathrz.config.Config {
+    let at = config.location.clone()
+    at.auto = at.auto || cli.auto_location
+    at.hide = at.hide || cli.hide_location
+    at.ip_check = at.ip_check && !at.auto && !at.hide && !env && cli.simulate is .None
+    let units = if cli.metric { weathrz.weather.METRIC } else if cli.imperial { weathrz.weather.IMPERIAL } else { config.units }
+    weathrz.config.Config {
+        location: at,
+        hide_hud: config.hide_hud || cli.hide_hud,
+        silent: config.silent || cli.silent || cli.line || cli.json || cli.where_am_i,
+        units,
+        ..config
+    }
+}
+
+/// Applies the flags, says where the weather is for, and asks the network when that is wanted.
+pub fn settle_location(cli: weathrz.cli.Cli, move configured: weathrz.config.Config, mut origin: Origin) -> weathrz.config.Config
+    needs { weathrz.http.Http, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio }
+{
+    let env = from_env()
+    let config = with_flags(move configured, cli, env)
+    let at = config.location.clone()
+    if env { info(config, "Location overridden via environment: (${coordinates(at.latitude, at.longitude)})") }
+    if !at.auto && !env && is_berlin(at) {
+        std.sys.Stdio.eprintln("Warning: No location set, defaulting to Berlin (52.52, 13.41).")
+    }
+    if !at.auto { return config }
+    info(config, "Auto-detecting location...")
+    let found = weathrz.geolocation.detect_location() catch {
+        e => {
+            std.sys.Stdio.eprintln(e.message())
+            origin.source = "latitude/longitude in config.toml (the IP lookup failed)"
+            return config
+        }
+    }
+    info(config, "Location detected: ${found_text(found)}")
+    config.location.latitude = found.latitude
+    config.location.longitude = found.longitude
+    config.location.city = found.city
+    config
+}
+
+priv fn found_text(found: weathrz.geolocation.GeoLocation) -> str {
+    let where = coordinates(found.latitude, found.longitude)
+    if found.city is .Some(city) { "$city ($where)" } else { where }
+}
+
+/// Finds the name of the place when the settings want it shown and nothing gave it yet.
+pub fn name_city(mut config: weathrz.config.Config)
+    needs { weathrz.http.Http, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio }
+{
+    let at = config.location.clone()
+    if at.city is .Some(_) || at.hide || at.display is .Coordinates { return }
+    info(config, "Resolving city name...")
+    if weathrz.geolocation.reverse_geocode(at.latitude, at.longitude, at.city_name_language) is .Some(city) {
+        info(config, "City resolved: $city")
+        config.location.city = .Some(city)
+    }
+}
+
+/// What `--locate` prints.
+pub fn locate_listing(query: str, found: [weathrz.places.Place]) -> str {
+    if found.is_empty() { return "No place matches '$query'." }
+    let out = ""
+    for i in 0..found.len() {
+        std.text.push_pad_start(mut out, "${i + 1}", 2, std.text.Char(' '))
+        out.push("  ${found[i].describe()}\n")
+    }
+    out.push("\nPut one in config.toml as [location] name = \"<name>, <region or country code>\",\nor use latitude/longitude.")
+    out
+}
+
+/// What `--where` prints. `country` is the one whose holidays are shown.
+pub fn where_text(config: weathrz.config.Config, source: str, country: Option<str>) -> str {
+    let at = config.location.clone()
+    "${at.city ?? "(no place name)"} (${coordinates(at.latitude, at.longitude)}) · from $source\nHolidays: ${country ?? weathrz.text.HELP_YEARLY_ONLY}"
+}
+
+/// A path the way people write it, with `~` for their home.
+priv fn shown_path(path: Option<str>, home: Option<str>) -> str {
+    let .Some(full) = path else { return "(no config directory)" }
+    if home is .Some(dir) && full.starts_with("$dir/") { return "~/${full[dir.len() + 1..]}" }
+    full.clone()
+}
+
+/// The rows above the keys on the help card. `own_days` and `moved` count the user's own events.
+pub fn help_info(config: weathrz.config.Config, source: str, country: Option<str>, own_days: u64, moved: u64)
+    -> Vec<(str, str)> needs { std.sys.Env, std.sys.Fs }
+{
+    let at = config.location.clone()
+    let home = std.sys.home_dir()
+    let own = shown_path(weathrz.config.events_path(), home)
+    [
+        (weathrz.text.HELP_LOCATION, "${at.city ?? "unnamed"} (${coordinates(at.latitude, at.longitude)})"),
+        (weathrz.text.HELP_FROM, source.clone()),
+        (weathrz.text.HELP_HOLIDAYS, country.clone() ?? weathrz.text.HELP_YEARLY_ONLY),
+        (weathrz.text.HELP_CONFIG, shown_path(weathrz.config.config_path(), home)),
+        (weathrz.text.HELP_OWN_DAYS, "$own · $own_days days, $moved moved"),
+        (weathrz.text.HELP_DATA, "Open-Meteo (CC BY 4.0), CAMS air quality, OpenStreetMap"),
+        (weathrz.text.HELP_VERSION, "weathrz ${weathrz.VERSION} (a weathr fork)"),
+    ]
+}
+
+/// Everything the user is told before the scene starts, in order. `off` is the id of a previewed
+/// event that the settings turn off.
+pub fn notices(config: weathrz.config.Config, theme: [str], events: [str], flyers: [str], off: Option<str>) -> Vec<str> {
+    let lines: Vec<str> = []
+    let hidden = weathrz.hide.HideSet.parse(config.hide).1
+    for part in [theme.to_vec(), hidden, config.frame_rates().warnings, events.to_vec(), flyers.to_vec()] {
+        for warning in part { lines.push("Warning: $warning") }
+    }
+    if off is .Some(id) { lines.push("note: event '$id' is disabled in config.toml") }
+    if config.trees_setting() is .Err(warning) { lines.push("Warning: $warning") }
+    if config.text_language() is .Err(warning) { lines.push("Warning: $warning") }
+    if config.glyph_mode() is .Err(warning) { lines.push("Warning: $warning") }
+    if config.icon_mode() is .Err(warning) { lines.push("Warning: $warning") }
+    lines
+}
+
+/// The country a named place brings along.
+priv fn named_place(place: Option<weathrz.places.Place>) -> Option<weathrz.events.NamedPlace> {
+    let found = place?
+    let code = found.country_code?
+    .Some(weathrz.events.NamedPlace {
+        latitude: found.latitude, longitude: found.longitude, country: weathrz.events.known_country(code),
+    })
+}
+
+/// The clock to go by, and the event it was set for.
+pub struct Showing {
+    pub clock: weathrz.clock.Clock
+    pub preview: Option<weathrz.events.EventDef>
+}
+
+/// Puts the place, `--country`, `--event` and `--date` into the event settings. The error is the
+/// message for a flag that cannot be followed. `settings.zone` must be the local one already.
+pub fn choose_day(
+    cli: weathrz.cli.Cli, config: weathrz.config.Config, origin: Origin, now: weathrz.time.Civil,
+    mut settings: weathrz.events.EventSettings,
+) -> Result<Showing, str> needs { std.sys.Clock } {
+    settings.named = named_place(origin.place)
+    if cli.country is .Some(code) {
+        match weathrz.events.parse_country(code) {
+            .Ok(setting) => { settings.country_setting = setting.clone() }
+            .Err(message) => return .Err("--${message.strip_suffix("; using \"auto\"") ?? message}")
+        }
+    }
+    let at = config.location.clone()
+    settings.locate(at.latitude, at.longitude)
+    let preview: Option<weathrz.events.EventDef> = .None
+    if cli.event is .Some(name) {
+        match settings.find(name) {
+            .Ok(def) => { preview = .Some(def.clone()) }
+            .Err(message) => return .Err("--event: $message")
+        }
+    }
+    let start: Option<weathrz.time.Civil> = .None
+    if preview is .Some(def) {
+        if def.country() is .Some(code) && weathrz.events.parse_country(code) is .Ok(setting) {
+            settings.country_setting = setting.clone()
+            settings.locate(at.latitude, at.longitude)
+        }
+        start = weathrz.events.showcase_after(def, now)
+        if start is .None { return .Err(no_date_message(def, now)) }
+    }
+    if cli.date is .Some(wanted) {
+        match weathrz.clock.parse_date_arg(wanted, now) {
+            .Ok(day) => { start = .Some(day) }
+            .Err(message) => return .Err(message.clone())
+        }
+    }
+    let clock: weathrz.clock.Clock = if start is .Some(shown) {
+        weathrz.clock.Clock.fake(shown, settings.zone.offset_at(shown))
+    } else {
+        .Real
+    }
+    .Ok(Showing { clock, preview })
+}
+
+priv fn no_date_message(def: weathrz.events.EventDef, now: weathrz.time.Civil) -> str {
+    let last: i32 = if def.country() is .Some(code) { weathrz.events.last_year_for(code) } else { weathrz.events.LAST_YEAR }
+    "No known date for ${def.id} after ${now.date()}: its dates are bundled through $last and moon days calculated ${weathrz.events.YEARS_AHEAD} years past that. Use --date to preview it."
+}
+
+/// The home folder of user `uid` in the text of `/etc/passwd`.
+priv fn home_of(uid: u32, passwd: str) -> Option<str> {
+    for line in passwd.lines() {
+        let fields = line.split(":")
+        if fields.len() == 7 && fields[2] == "$uid" && !fields[5].is_empty() { return .Some(fields[5].clone()) }
+    }
+    .None
+}
+
+/// The environment, with the user's home folder filled in where a service or a timer runs the
+/// program without `HOME`.
+pub fn env_with_home() -> std.sys.EnvMap needs { std.sys.Env, std.sys.Fs } {
+    let env = std.sys.Env.snapshot()
+    if std.sys.Env.var_non_empty("HOME") is .Some(_) { return env }
+    let .Some(uid) = std.os.current_euid() else { return env }
+    let .Some(users) = (try std.sys.Fs.read_text("/etc/passwd")).ok() else { return env }
+    let .Some(home) = home_of(uid, users) else { return env }
+    env.clone().set("HOME", home) catch { _ => env }
+}

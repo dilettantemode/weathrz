@@ -1,0 +1,89 @@
+/// A fire in the front yard on the evenings that have one, with sparks that rise from it.
+namespace weathrz.animation
+
+pub const BONFIRE_ID: str = "holiday_bonfire"
+
+/// The fire's pictures, each with its mask.
+const FIRE_FRAMES: [(str, str); 3] = [
+    ("    (\n   ) )\n  ( ( (\n  )\\|/(\n ==/|\\==", "    y\n   o y\n  r o y\n  rnnnr\n nnnnnnn"),
+    ("     )\n   ( (\n  ) ) )\n  (\\|/)\n ==/|\\==", "     y\n   o y\n  r y o\n  rnnnr\n nnnnnnn"),
+    ("    )\n    ( )\n  ( ) (\n  )\\|/(\n ==/|\\==", "    y\n    o y\n  r y o\n  rnnnr\n nnnnnnn"),
+]
+const FIRE_ROWS: i32 = 5
+const FIRE_FLICKER_FRAMES: u64 = 5
+const SPARK_FRAMES: u64 = 4
+const SPARK_RISE: u64 = 4
+/// The column each spark rises in, and how far ahead of the others it is.
+const SPARKS: [(i32, u64); 3] = [(3, 0), (5, 7), (4, 13)]
+const FIRE_FROM_HOUSE: i32 = 44
+const FIRE_BELOW_GROUND: i32 = 3
+const FIRE_DUSK_HOUR: u32 = 17
+
+/// A bonfire on an eve burns until midnight; one on the day itself burns from dusk.
+priv fn bonfire_burns(events: weathrz.events.ActiveEvents) -> bool {
+    let .Some(since) = events.since_start_of(.Bonfire) else { return false }
+    if started_at_hour(events, since) == EVE_STARTS_AT { since < EVE_MS } else { events.now.hour() >= FIRE_DUSK_HOUR }
+}
+
+/// The picture's cells, with blanks in its gaps so the soil behind does not show through.
+priv fn fire_cells(art: str, mask: str) -> Vec<HolidayCell> {
+    let out: Vec<HolidayCell> = []
+    let row: i32 = -1
+    let next: i32 = 0
+    for cell in holiday_cells(art, mask) {
+        if cell.dy == row {
+            for dx in next..cell.dx { out.push(HolidayCell { dx, dy: row, ch: ' ', letter: 'f' }) }
+        }
+        out.push(cell)
+        row = cell.dy
+        next = cell.dx + 1
+    }
+    out
+}
+
+priv fn fire_frames() -> Vec<Vec<HolidayCell>> {
+    let out: Vec<Vec<HolidayCell>> = []
+    for frame in FIRE_FRAMES { out.push(fire_cells(frame.0, frame.1)) }
+    out
+}
+
+priv fn placed_fire(fires: Vec<Vec<HolidayCell>>, door: weathrz.scene.DoorAnchor, size: Size, frame: u64) -> Vec<Placed> {
+    let left = house_left(door) + FIRE_FROM_HOUSE
+    let top = door.ground_y.to_i32() + FIRE_BELOW_GROUND - FIRE_ROWS + 1
+    let out: Vec<Placed> = []
+    for cell in fires[frame / FIRE_FLICKER_FRAMES % fires.len()] {
+        push_cell(mut out, cell, left, top, size)
+    }
+    for (column, ahead) in SPARKS {
+        let step = (frame / SPARK_FRAMES + ahead) % (SPARK_RISE + 2)
+        if step < SPARK_RISE {
+            push_placed(mut out, left + column, top - 1 - step.to_i32(), '.', if step < 2 { 'y' } else { 'o' }, size)
+        }
+    }
+    out
+}
+
+pub struct Bonfire {
+    priv fires: Vec<Vec<HolidayCell>>
+    priv frame: u64
+}
+
+pub fn Bonfire.new() -> Bonfire { Bonfire { fires: fire_frames(), frame: 0 } }
+
+pub impl System for Bonfire {
+    fn id(s: Self) -> str { BONFIRE_ID }
+
+    fn layer(s: Self) -> RenderLayer { .PostScene }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool {
+        let sky = ctx.conditions
+        ctx.door.is_some() && !sky.sun.is_day && !rain_or_snow_falls(sky) && bonfire_burns(ctx.events)
+    }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) { s.frame += 1 }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        let .Some(door) = ctx.door else { return }
+        draw_placed(mut r, placed_fire(s.fires, door, ctx.size, s.frame), ctx.colors.palette)
+    }
+}

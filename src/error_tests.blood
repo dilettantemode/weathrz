@@ -1,0 +1,66 @@
+namespace weathrz.error
+
+test "a config error knows its kind" {
+    assert ConfigError.InvalidLatitude(91.0).kind() == "InvalidLatitude"
+    assert ConfigError.InvalidLongitude(181.0).kind() == "InvalidLongitude"
+    assert ConfigError.NoConfigDir.kind() == "NoConfigDir"
+}
+
+test "a config error says what was wrong" {
+    let latitude = "${ConfigError.InvalidLatitude(91.0)}"
+    assert latitude == "invalid latitude 91 (must be between -90 and 90)"
+    let longitude = "${ConfigError.InvalidLongitude(-181.0)}"
+    assert longitude.contains("-181") && longitude.contains("longitude")
+    let dir = "${ConfigError.NoConfigDir}"
+    assert dir == "could not determine config directory (check \u{24}XDG_CONFIG_HOME or \u{24}HOME)"
+    let variable = "${ConfigError.InvalidEnvVar { name: "WEATHR_LATITUDE", value: "x\"y" }}"
+    assert variable == "invalid value for \u{24}WEATHR_LATITUDE (expected a float, got \"x\\\"y\")"
+}
+
+test "timeouts and refusals are worth retrying" {
+    let url = "https://example.com"
+    assert NetworkError.Timeout { url: url.clone(), timeout_secs: 10 }.is_retryable()
+    assert NetworkError.Refused(url.clone()).is_retryable()
+    assert NetworkError.Dns(url.clone()).is_retryable()
+    assert !NetworkError.Http { url, status: 500 }.is_retryable()
+    assert !NetworkError.NoCurl.is_retryable()
+}
+
+test "network errors read well" {
+    let slow = NetworkError.Timeout { url: "https://api.example.com", timeout_secs: 5 }.message()
+    assert slow.contains("timed out") && slow.contains("5s") && slow.contains("api.example.com")
+    let refused = NetworkError.Refused("https://localhost:9999").message()
+    assert refused.contains("Cannot connect") && refused.contains("localhost:9999")
+    assert NetworkError.NoCurl.message().contains("Install curl")
+}
+
+test "terminal errors read well" {
+    let small = TerminalError.TooSmall { width: 40, height: 10, min_width: 70, min_height: 20 }.message()
+    assert small.contains("40x10") && small.contains("70x20") && small.contains("too small")
+    let piped = TerminalError.NotATty.message()
+    assert piped.contains("terminal") && piped.contains("redirected or piped")
+}
+
+test "location errors say what happens instead" {
+    let url = "https://ipinfo.io/json"
+    let slow = GeolocationError.Unreachable(.Timeout { url: url, timeout_secs: 10 }).message()
+    assert slow.contains("timed out") && slow.contains("10s") && slow.contains("configured/default")
+    let odd = GeolocationError.Unreadable("Invalid coords").message()
+    assert odd.contains("invalid") && odd.contains("configured/default")
+    let spent = GeolocationError.RetriesExhausted(3).message()
+    assert spent.contains("3 attempts") && spent.contains("configured/default")
+}
+
+test "a location error never leaks the network wording" {
+    let url = "https://ipinfo.io"
+    for cause in [NetworkError.Refused(url.clone()), NetworkError.Timeout { url: url.clone(), timeout_secs: 5 }] {
+        let message = GeolocationError.Unreachable(cause.clone()).message()
+        assert !message.contains("Network error:") && !message.contains("Cannot auto-detect location:")
+    }
+}
+
+test "a failed request names its address" {
+    assert NetworkError.of(.Dns, "https://a.b", 30) == .Dns("https://a.b")
+    assert NetworkError.of(.Timeout, "https://a.b", 30) == .Timeout { url: "https://a.b", timeout_secs: 30 }
+    assert "${NetworkError.of(.Refused, "https://a.b", 30)}" == "connection refused for https://a.b"
+}

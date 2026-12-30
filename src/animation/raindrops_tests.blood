@@ -1,0 +1,106 @@
+namespace weathrz.animation
+
+const RAIN_DOOR: weathrz.scene.DoorAnchor = weathrz.scene.DoorAnchor { x: 39, width: 4, ground_y: 25 }
+
+/// Rain in still air on a pane of 110 by 32 with a house in it.
+priv fn still_rain(depth: Depth, intensity: weathrz.weather.RainIntensity) -> Raindrops {
+    let rng = weathrz.rng.Rng.from_seed(1)
+    let s = Raindrops.new(depth, 110, 32, intensity, mut rng)
+    s.ground = ground_under(25, .Some(RAIN_DOOR))
+    s.on_wind(Wind { speed_kmh: 0.0, direction_deg: 0.0 })
+    s
+}
+
+priv fn rain_stage() -> Stage { Stage { horizon_y: 25, door: .Some(RAIN_DOOR), ..Stage.new(110, 32) } }
+
+/// Every splash of many frames, each as it is one frame old.
+priv fn rain_splashes(mut s: Raindrops) -> Vec<Splash> {
+    let stage = rain_stage()
+    let rng = weathrz.rng.Rng.from_seed(3)
+    let commands = FrameCommands {}
+    let seen: Vec<Splash> = []
+    for _ in 0..600 {
+        s.update(stage.context(), mut rng, mut commands)
+        for splash in s.splashes { if splash.age == 1 { seen.push(splash) } }
+    }
+    seen
+}
+
+test "heavier rain fills more of the sky" {
+    assert (drops_per_cell(1.0) - 0.015).abs() < 1e-6
+    assert drops_per_cell(2.5) > drops_per_cell(1.0)
+    assert drops_per_cell(400.0) == MOST_DROPS_PER_CELL
+    let far = still_rain(.Far, .Light)
+    let near = still_rain(.Near, .Light)
+    far.rate_mm = 2.5
+    near.rate_mm = 2.5
+    assert (most_drops(far).to_f32() / most_drops(near).to_f32() - 2.0).abs() < 0.1
+}
+
+test "the intensity picks a shade for near rain" {
+    let shades: [(weathrz.weather.RainIntensity, u64); 4] = [(.Drizzle, 0), (.Light, 1), (.Heavy, 2), (.Storm, 3)]
+    for (intensity, shade) in shades { assert rain_shade(intensity) == shade }
+}
+
+test "far rain splashes on the roof and the grass line" {
+    let far = still_rain(.Far, .Heavy)
+    let on_roof: u64 = 0
+    for splash in rain_splashes(mut far) {
+        if splash.surface is .Roof {
+            on_roof += 1
+            assert roof_at(far.ground, splash.x.to_f32()) == .Some(splash.y)
+            // On the roof, above the walls.
+            assert splash.y < 25 - 4
+        } else {
+            assert splash.surface == .Grass
+            assert splash.y == 24
+        }
+    }
+    assert on_roof > 0
+}
+
+test "near rain lands across the soil in front" {
+    let near = still_rain(.Near, .Heavy)
+    let rows: Set<u16> = Set.new()
+    for splash in rain_splashes(mut near) {
+        assert splash.surface == .Puddle
+        assert splash.y >= 25 && splash.y < 32
+        let _ = rows.insert(splash.y)
+    }
+    assert rows.len() > 3
+}
+
+test "heavy rain sends sheets and light rain does not" {
+    let stage = rain_stage()
+    let rng = weathrz.rng.Rng.from_seed(5)
+    let commands = FrameCommands {}
+    let heavy = still_rain(.Near, .Heavy)
+    let light = still_rain(.Near, .Light)
+    let far = still_rain(.Far, .Storm)
+    let sheets: u64 = 0
+    for _ in 0..3000 {
+        heavy.update(stage.context(), mut rng, mut commands)
+        light.update(stage.context(), mut rng, mut commands)
+        far.update(stage.context(), mut rng, mut commands)
+        if heavy.sheet is .Some(sheet) && sheet.life == 1 { sheets += 1 }
+        assert light.sheet is .None && far.sheet is .None
+    }
+    assert sheets >= 1
+}
+
+test "the roof line follows the house when the pane widens" {
+    let narrow = ground_under(25, .Some(RAIN_DOOR))
+    let wide = ground_under(25, .Some(weathrz.scene.DoorAnchor { x: 39 + 55, ..RAIN_DOOR }))
+    assert roof_at(narrow, 26.0) == .Some(25 - 10 + weathrz.scene.EAVE_ROW)
+    assert roof_at(wide, 26.0) == .None
+    assert roof_at(wide, 81.0) == roof_at(narrow, 26.0)
+    assert narrow != wide
+}
+
+test "far rain sits behind the scene and near rain in front" {
+    let far = still_rain(.Far, .Light)
+    let near = still_rain(.Near, .Light)
+    assert far.layer() == .Background
+    assert near.layer() == .Foreground
+    assert far.id() != near.id()
+}

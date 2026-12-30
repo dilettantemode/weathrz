@@ -1,0 +1,587 @@
+/// Replays scenes recorded from version 1.1.1 and compares every cell of every frame.
+///
+/// One line describes a whole scene, so an area only has to say how to build its system.
+namespace weathrz.golden
+
+pub const FRAME_NS: u64 = 33_333_333
+const FNV_START: u64 = 0xcbf2_9ce4_8422_2325
+const FNV_PRIME: u64 = 0x100_0000_01b3
+const SHOWN_CELLS: u64 = 12
+
+/// The `key=value` words of a scene's first line.
+pub struct Setup { priv pairs: Vec<(str, str)> }
+
+pub fn Setup.parse(line: str) -> Setup {
+    let pairs: Vec<(str, str)> = []
+    for word in line.trim().split(" ") {
+        if halves(word, "=") is .Some(pair) { pairs.push(move pair) }
+    }
+    Setup { pairs }
+}
+
+priv fn halves(text: str, by: str) -> Option<(str, str)> {
+    let at = text.find(by) catch { _ => return .None }
+    .Some((text[..at].clone(), text[at + by.len()..].clone()))
+}
+
+pub fn Setup.get(s: Setup, key: str) -> Option<str> {
+    for pair in s.pairs { if pair.0 == key { return .Some(pair.1.clone()) } }
+    .None
+}
+
+pub fn Setup.on(s: Setup, key: str) -> bool { s.get(key) is .Some(v) && v == "1" }
+pub fn Setup.number(s: Setup, key: str, or: u64) -> u64 { if s.get(key) is .Some(v) { whole(v) } else { or } }
+pub fn Setup.real(s: Setup, key: str, or: f64) -> f64 { if s.get(key) is .Some(v) { real(v) } else { or } }
+
+/// The pane's size when the scene starts.
+pub fn Setup.size(s: Setup) -> weathrz.animation.Size { size(s.get("size") ?? "80x24") }
+
+/// A recording this file cannot read stops the program: its word is in the trap's message.
+priv fn understood(word: str, known: bool) requires known {}
+
+priv fn whole(text: str) -> u64 {
+    std.num.parse_u64(text) catch { _ => {
+        understood(text, false)
+        0
+    } }
+}
+priv fn whole16(text: str) -> u16 { whole(text).to_u16() }
+priv fn real(text: str) -> f64 {
+    std.num.parse_f64(text) catch { _ => {
+        understood(text, false)
+        0.0
+    } }
+}
+
+priv fn size(text: str) -> weathrz.animation.Size {
+    let parts = text.split("x")
+    weathrz.animation.Size { width: whole16(parts[0]), height: whole16(parts[1]) }
+}
+
+priv fn wind(text: str) -> weathrz.animation.Wind {
+    let parts = text.split(",")
+    weathrz.animation.Wind { speed_kmh: real(parts[0]).to_f32(), direction_deg: real(parts[1]).to_f32() }
+}
+
+priv fn moment(text: str) -> weathrz.time.Civil {
+    weathrz.time.Civil.of(whole(text[0..4]).to_i32(), whole(text[5..7]).to_u32(), whole(text[8..10]).to_u32(),
+        whole(text[11..13]).to_u32(), whole(text[14..16]).to_u32())
+}
+
+/// Colours that tell every element and shade apart.
+pub fn palette() -> weathrz.theme.ElementColors {
+    let named = weathrz.theme.ElementColors.from_lookup { name => {
+        let out: Vec<weathrz.render.Color> = []
+        for i in 0..weathrz.theme.ELEMENTS.len() {
+            let (element, shades) = weathrz.theme.ELEMENTS[i]
+            if element != name { continue }
+            for j in 0..shades { out.push(.Rgb { r: (i * 5).to_u8(), g: (40 + j * 30).to_u8(), b: 200 }) }
+        }
+        out
+    } }
+    let slots = [weathrz.render.Color.Reset; 15]
+    for k in 0..15u64 { slots[k] = .Rgb { r: (10 + k * 15).to_u8(), g: 90, b: (k * 3).to_u8() } }
+    named.with_palette(slots)
+}
+
+const LOOKS: [weathrz.events.Look; 30] = [
+    .Halloween, .ChristmasLights, .Christmas, .NewYear, .LunarNewYear, .Lanterns, .Ramadan, .Eid, .Ketupat,
+    .Takbiran, .Torches, .Calm, .Mudik, .Waisak, .Easter, .Diwali, .Fireworks, .Candles, .Flag, .Bunting,
+    .Kites, .Bonfire, .Holi, .Koinobori, .HalfMast, .Songkran, .HarvestMoon, .Carnival, .Parol, .Wreath,
+]
+
+priv fn look(name: str) -> weathrz.events.Look {
+    for look in LOOKS { if "$look" == name || "$look" == "Look.$name" { return look } }
+    understood(name, false)
+    .Calm
+}
+
+/// The holidays of `events=id~Look+Look~start~end|...`, listed with exactly those hours.
+priv fn active(s: Setup) -> weathrz.events.ActiveEvents {
+    let Some(now) = s.get("now") else { return weathrz.events.ActiveEvents.none() }
+    let events: Vec<weathrz.events.ActiveEvent> = []
+    for text in (s.get("events") ?? "").split("|") {
+        if text.is_empty() { continue }
+        let parts = text.split("~")
+        let looks: Vec<weathrz.events.Look> = []
+        for name in parts[1].split("+") { if !name.is_empty() { looks.push(look(name)) } }
+        let dated = weathrz.events.Dated { start: moment(parts[2]), end: moment(parts[3]), era: 0, tentative: false }
+        events.push(weathrz.events.ActiveEvent {
+            def: weathrz.events.EventDef {
+                id: parts[0].clone(), dates: .Listed { dates: [], bundled: [dated], showcase_hours: 0 },
+                greeting: "", nerd_icon: 0, looks,
+            },
+            at: dated.occurrence(0),
+        })
+    }
+    // The evening before the lunar new year comes with the country's own calendar.
+    let on = weathrz.events.resolve(moment(now), weathrz.events.EventSettings.in_country(s.get("country") ?? ""))
+    on.events = move events
+    on
+}
+
+priv fn condition(name: str) -> weathrz.weather.WeatherCondition {
+    match weathrz.weather.WeatherCondition.parse(name) {
+        .Ok(c) => c
+        .Err(_) => {
+            understood(name, false)
+            .Clear
+        }
+    }
+}
+
+priv fn reading(s: Setup, name: str, is_day: bool) -> weathrz.weather.WeatherData {
+    weathrz.weather.WeatherData {
+        condition: condition(name), temperature: s.real("temp", 20.0), precipitation: s.real("rain_mm", 0.0),
+        wind_speed: 3.0, wind_direction: 225.0, sun: weathrz.weather.CelestialEvents { is_day },
+    }
+}
+
+/// The numbers of a comma list, with `-` for one that is missing.
+priv fn reals(text: str) -> Vec<Option<f64>> {
+    text.split(",").map { part => if part == "-" { Option<f64>.None } else { Option.Some(real(part)) } }
+}
+
+priv fn sun_sky(text: str) -> weathrz.astro.SunSky {
+    let n = reals(text)
+    weathrz.astro.SunSky {
+        elevation_deg: n[0] ?? 0.0, azimuth_deg: n[1] ?? 0.0, noon_elevation_deg: n[2] ?? 0.0, day_progress: n[3],
+    }
+}
+
+priv fn moon_sky(text: str) -> weathrz.astro.MoonSky {
+    let n = reals(text)
+    weathrz.astro.MoonSky {
+        altitude_deg: n[0] ?? 0.0, azimuth_deg: n[1] ?? 0.0, limb_deg: n[2] ?? 0.0, elongation_deg: n[3] ?? 0.0,
+        progress: n[4], peak_deg: n[5] ?? 0.0,
+    }
+}
+
+/// Sets the pane's size and where the ground, the roof, the chimney and the door are.
+priv fn lay_out(mut stage: weathrz.animation.Stage, pane: weathrz.animation.Size, layout: [str]) {
+    stage.size = pane
+    stage.horizon_y = whole16(layout[0])
+    stage.skyline_y = whole16(layout[1])
+    if layout.len() > 2 {
+        stage.chimney = .Some(weathrz.scene.Point { x: whole16(layout[2]), y: whole16(layout[3]) })
+        stage.door = .Some(weathrz.scene.DoorAnchor {
+            x: whole16(layout[4]), width: whole16(layout[5]), ground_y: whole16(layout[6]),
+        })
+    }
+}
+
+/// The stage as it is before the first frame.
+pub fn Setup.stage(s: Setup) -> weathrz.animation.Stage {
+    let pane = s.size()
+    let stage = weathrz.animation.Stage.new(pane.width, pane.height)
+    lay_out(mut stage, pane, (s.get("layout") ?? "").split(","))
+    stage.colors = palette()
+    stage.events = active(s)
+    stage.show_leaves = s.on("leaves")
+    let is_day = !(s.get("day") is .Some(v) && v == "0")
+    stage.state.location.latitude = s.real("lat", 0.0)
+    stage.state.city_name = s.get("city")
+    stage.state.hide_location = s.on("hide_location")
+    stage.state.glyphs = match s.get("glyphs") ?? "unicode" { "ascii" => .Ascii, "fine" => .Fine, _ => .Unicode }
+    if s.get("sunsky") is .Some(text) { stage.state.sun_sky = .Some(sun_sky(text)) }
+    if s.get("moonsky") is .Some(text) { stage.state.moon_sky = .Some(moon_sky(text)) }
+    let name = s.get("weather") ?? "clear"
+    if name != "none" { stage.state.update_weather(reading(s, name, is_day)) }
+    stage.state.weather_conditions.sun.is_day = is_day
+    if s.on("offline") { stage.state.set_offline_mode(true) }
+    stage
+}
+
+/// Tells the system about the weather, the way the app does.
+priv fn turn<S: weathrz.animation.System + std.Storable>(mut system: S, kind: str, value: str) {
+    match kind {
+        "phase" => system.on_moon_phase(real(value))
+        "rain" => system.on_rain_intensity(match value { "drizzle" => .Drizzle, "light" => .Light, "heavy" => .Heavy, _ => .Storm })
+        "snow" => system.on_snow_intensity(match value { "light" => .Light, "medium" => .Medium, _ => .Heavy })
+        "fog" => system.on_fog_intensity(match value { "light" => .Light, "medium" => .Medium, _ => .Heavy })
+        "wind" => system.on_wind(wind(value))
+        _ => understood(kind, false)
+    }
+}
+
+priv fn sky_shade(night: bool, y: u16, ground: u16, extra: u16) -> weathrz.render.Color {
+    if y >= ground { return .Reset }
+    let once = (y + extra).to_u8()
+    let twice = (2 * y + extra).to_u8()
+    if night { .Rgb { r: 10 + once, g: 14 + once, b: 30 + twice } } else { .Rgb { r: 24 + twice, g: 52 + twice, b: 98 + twice } }
+}
+
+priv fn paint_sky(mut r: weathrz.render.Renderer, night: bool, height: u16, ground: u16, whole_cells: bool) {
+    let upper: Vec<weathrz.render.Color> = []
+    let lower: Vec<weathrz.render.Color> = []
+    for y in 0..height {
+        upper.push(sky_shade(night, y, ground, 0))
+        lower.push(sky_shade(night, y, ground, 1))
+    }
+    if whole_cells { r.paint_backdrop(lower) } else { r.paint_backdrop_halves(upper, lower) }
+}
+
+/// Things for a system to draw over, behind and around.
+priv fn paint_props(mut r: weathrz.render.Renderer, stage: weathrz.animation.Stage) {
+    for y in 4..10u16 {
+        let ch: u32 = match y { 4 => '▄', 9 => '▀', _ => '█' }
+        for x in 10..20u16 { r.render_char(x, y, ch, stage.colors.moon) }
+    }
+    for x in 30..36u16 {
+        r.render_char(x, 5, 'p', stage.colors.airplane[0])
+        r.protect(x, 5)
+    }
+    for x in 40..46u16 { r.clear_beside(x, 6) }
+    let middle = stage.size.width / 2
+    let y = weathrz.util.less16(stage.horizon_y, 3)
+    for x in middle..middle + 9 {
+        r.mark_solid(x, y)
+        r.render_char(x, y, 'H', stage.colors.wood)
+        r.mark_solid(x, y + 1)
+    }
+}
+
+const HEX: [std.text.Char; 16] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
+
+priv fn push_byte(mut out: str, n: u8) {
+    out.push_char(HEX[(n >> 4).to_u64()])
+    out.push_char(HEX[(n & 15).to_u64()])
+}
+
+priv fn push_color(mut out: str, color: weathrz.render.Color) {
+    match color {
+        .Reset => out.push("-")
+        .Rgb { r, g, b } => {
+            push_byte(mut out, r)
+            push_byte(mut out, g)
+            push_byte(mut out, b)
+        }
+        .Ansi { n } => out.push("a$n")
+        // The recordings hold the bare name.
+        other => out.push("$other".replace("Color.", ""))
+    }
+}
+
+priv fn hex(n: u32) -> str {
+    let out = ""
+    let shift: u32 = 28
+    loop {
+        if n >> shift != 0 || shift == 0 { out.push_char(HEX[((n >> shift) & 15).to_u64()]) }
+        if shift == 0 { break }
+        shift -= 4
+    }
+    out
+}
+
+@derive(Copy, Eq)
+struct Seen {
+    ch: u32
+    color: weathrz.render.Color
+    background: weathrz.render.Color
+    fill: weathrz.render.Color
+}
+
+const EMPTY: Seen = Seen { ch: ' ', color: weathrz.render.Color.Reset, background: weathrz.render.Color.Reset, fill: weathrz.render.Color.Reset }
+
+priv fn cells(r: weathrz.render.Renderer) -> Vec<Seen> {
+    let (width, height) = r.size()
+    let out: Vec<Seen> = Vec.with_capacity(width.to_u64() * height.to_u64())
+    for y in 0..height {
+        for x in 0..width {
+            let (ch, color) = r.cell_at(x, y)
+            out.push(Seen { ch, color, background: r.background_at(x, y), fill: r.fill_at(x, y) })
+        }
+    }
+    out
+}
+
+/// Every cell that differs from `base`, or from a blank one without a base, as ` x,y,character,colour,background,fill`.
+priv fn list(seen: [Seen], width: u16, base: [Seen]) -> str {
+    let out = ""
+    let wide = width.to_u64()
+    for i in 0..seen.len() {
+        let cell = seen[i]
+        let under = if base.is_empty() { EMPTY } else { base[i] }
+        if cell == under { continue }
+        out.push(" ${i % wide},${i / wide},${hex(cell.ch)},")
+        push_color(mut out, cell.color)
+        out.push(",")
+        push_color(mut out, cell.background)
+        out.push(",")
+        push_color(mut out, cell.fill)
+    }
+    out
+}
+
+/// The lines of a scene file, one a frame, as described in the README of the recordings.
+struct Recorder {
+    lines: Vec<str>
+    base: Vec<Seen> = []
+    base_text: str = "?"
+    last: str = "?"
+}
+
+/// Notes what is on screen before the thing under test draws.
+priv fn Recorder.begin(mut rec: Recorder, r: weathrz.render.Renderer) {
+    let seen = cells(r)
+    if seen == rec.base { return }
+    rec.base = move seen
+    let text = list(rec.base, r.size().0, [])
+    if text != rec.base_text {
+        rec.lines.push("base$text")
+        rec.base_text = text
+        rec.last = "?"
+    }
+}
+
+priv fn Recorder.skip(mut rec: Recorder, frame: u64, drawn: u64) {
+    rec.lines.push("$frame $drawn off")
+    rec.last = "?"
+}
+
+priv fn Recorder.end(mut rec: Recorder, r: weathrz.render.Renderer, frame: u64, drawn: u64, mark: str) {
+    let text = list(cells(r), r.size().0, rec.base)
+    if text == rec.last {
+        rec.lines.push("$frame $drawn$mark =")
+        return
+    }
+    rec.lines.push("$frame $drawn$mark$text")
+    rec.last = move text
+}
+
+/// Plays a still scene: `draw` draws one frame of it over the sky, on a renderer already set up.
+/// `ground` is the row the ground starts at, for the pane size in `s`.
+pub fn play_world(s: Setup, ground: u16, draw: (u64, weathrz.theme.ElementColors, mut weathrz.render.Renderer) -> ()) -> Vec<str> {
+    let pane = s.size()
+    let colors = palette()
+    if (s.get("colors") ?? "rgb") == "named" {
+        colors.tree = .DarkGreen
+        colors.wood = .DarkYellow
+        colors.roof = .DarkRed
+    }
+    let r = weathrz.render.Renderer.headless_truecolor(pane.width, pane.height)
+    let rec = Recorder { lines: ["ground=$ground"] }
+    let first = s.number("first", 0)
+    for frame in first..first + s.number("frames", 1) {
+        r.clear()
+        match s.get("sky") ?? "none" {
+            "dusk" => paint_dusk(mut r, pane.height, ground)
+            "night" => paint_sky(mut r, true, pane.height, ground, false)
+            "day" => paint_sky(mut r, false, pane.height, ground, false)
+            _ => {}
+        }
+        if s.on("disc") {
+            let middle = pane.width / 2
+            for y in weathrz.util.less16(ground, 10)..weathrz.util.less16(ground, 3) {
+                for x in weathrz.util.less16(middle, 51)..weathrz.util.less16(middle, 37) { r.render_char(x, y, '█', colors.moon) }
+            }
+        }
+        rec.begin(r)
+        draw(frame, colors, mut r)
+        rec.end(r, frame, 0, "")
+    }
+    rec.lines
+}
+
+/// Row colours from (30, 34, 60) to (120, 70, 50), across the lightness where walls turn dark.
+priv fn dusk_shade(half: u16, ground: u16) -> weathrz.render.Color {
+    let rows = ground * 2
+    if half >= rows { return .Reset }
+    .Rgb { r: (30 + 90 * half / rows).to_u8(), g: (34 + 36 * half / rows).to_u8(), b: (60 - 10 * half / rows).to_u8() }
+}
+
+priv fn paint_dusk(mut r: weathrz.render.Renderer, height: u16, ground: u16) {
+    let upper: Vec<weathrz.render.Color> = []
+    let lower: Vec<weathrz.render.Color> = []
+    for y in 0..height {
+        upper.push(dusk_shade(y * 2, ground))
+        lower.push(dusk_shade(y * 2 + 1, ground))
+    }
+    r.paint_backdrop_halves(upper, lower)
+}
+
+/// Plays an animation frame by frame, the way the app would.
+pub fn play<S: weathrz.animation.System + std.Storable>(s: Setup, make: (Setup, mut weathrz.rng.Rng) -> S) -> Vec<str> {
+    let stage = s.stage()
+    let rng = weathrz.rng.Rng.from_seed(s.number("seed", 1))
+    let system = make(s, mut rng)
+    for kind in ["phase", "rain", "snow", "fog", "wind"] {
+        if s.get(kind) is .Some(value) { turn(mut system, kind, value) }
+    }
+    let moves = (s.get("moves") ?? "").split(";")
+    let r = weathrz.render.Renderer.headless_truecolor(stage.size.width, stage.size.height)
+    let layer = match system.layer() { .Background => "Background", .PostScene => "PostScene", .Foreground => "Foreground" }
+    let rec = Recorder { lines: ["id=${system.id()} layer=$layer"] }
+    for frame in 0..s.number("frames", 300) {
+        for change in moves {
+            let Some((at, rest)) = halves(change, ":") else { continue }
+            if whole(at) != frame { continue }
+            let Some((kind, value)) = halves(rest, ":") else { continue }
+            match kind {
+                "resize" => {
+                    let parts = value.split(",")
+                    let pane = size(parts[0])
+                    lay_out(mut stage, pane, parts[1..])
+                    r.resize(pane.width, pane.height)
+                    system.on_resize(pane)
+                }
+                "weather" => stage.state.update_weather(reading(s, value, stage.state.weather_conditions.sun.is_day))
+                "day" => stage.state.weather_conditions.sun.is_day = value == "1"
+                "offline" => stage.state.set_offline_mode(value == "1")
+                _ => turn(mut system, kind, value)
+            }
+        }
+        stage.now_ns = frame * FRAME_NS
+        r.clear()
+        if s.get("sky") is .Some(kind) {
+            paint_sky(mut r, kind == "night", stage.size.height, stage.horizon_y, stage.state.glyphs is .Ascii)
+        }
+        if s.on("props") { paint_props(mut r, stage) }
+        rec.begin(r)
+        let ctx = stage.context()
+        if !system.is_active(ctx) {
+            rec.skip(frame, rng.drawn())
+            continue
+        }
+        let commands = weathrz.animation.FrameCommands {}
+        system.update(ctx, mut rng, mut commands)
+        system.render(mut r, ctx)
+        if commands.flash_screen { r.flash_screen(ctx.colors.lightning[0]) }
+        rec.end(r, frame, rng.drawn(), if system.drawn_before() is .Some(_) { "<" } else { "" })
+    }
+    rec.lines
+}
+
+@overflow(wrap)
+priv fn mix(hash: u64, byte: u8) -> u64 { (hash ^ byte.to_u64()) * FNV_PRIME }
+
+priv fn mix_text(hash: u64, text: str) -> u64 {
+    let out = hash
+    for byte in std.bytes.of_str(text) { out = mix(out, byte) }
+    out
+}
+
+priv fn digits(hash: u64) -> str {
+    let out = ""
+    for i in 0..8u64 { push_byte(mut out, (hash >> (56 - i * 8)).to_u8()) }
+    out
+}
+
+/// One number for a whole recording, equal only when every line is.
+pub fn fingerprint(lines: [str]) -> str {
+    let hash = FNV_START
+    for line in lines { hash = mix(mix_text(hash, line), 10) }
+    digits(hash)
+}
+
+/// One number for one text.
+pub fn text_fingerprint(text: str) -> str { digits(mix_text(FNV_START, text)) }
+
+/// Everything on screen, one word for each cell that is not blank.
+pub fn shown(r: weathrz.render.Renderer) -> str { list(cells(r), r.size().0, []) }
+
+/// The pinned scenes of one system that no longer come out as they were recorded.
+pub fn changed<S: weathrz.animation.System + std.Storable>(id: str, make: (Setup, mut weathrz.rng.Rng) -> S) -> Vec<str> {
+    changed_by(id) { s => play(s, make) }
+}
+
+/// The pinned scenes under `id` that `replay` no longer plays as they were recorded.
+pub fn changed_by(id: str, replay: Setup -> Vec<str>) -> Vec<str> { changed_like("$id ", replay) }
+
+/// The pinned scenes whose first line starts with `start` that no longer come out the same.
+pub fn changed_like(start: str, replay: Setup -> Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    let seen = 0u64
+    for pin in PINS {
+        if !pin.0.starts_with(start) { continue }
+        seen += 1
+        if fingerprint(replay(Setup.parse(pin.0))) != pin.1 { out.push(pin.0[..std.num.min(pin.0.len(), 60)].clone()) }
+    }
+    if seen == 0 { out.push("nothing is pinned for $start") }
+    out
+}
+
+/// The words of a frame line that the other one lacks.
+priv fn missing(from: str, other: str) -> Vec<str> {
+    let have = Map.new<str, bool>()
+    for word in other.split(" ") { have.insert(word.clone(), true) }
+    let out: Vec<str> = []
+    for word in from.split(" ") { if !have.contains_str(word) { out.push(word.clone()) } }
+    out
+}
+
+priv fn few(words: [str]) -> str {
+    let shown = weathrz.util.join(words[..std.num.min(words.len(), SHOWN_CELLS)], " ")
+    if words.len() > SHOWN_CELLS { "$shown ... ${words.len()} in all" } else { shown }
+}
+
+/// Where two recordings part, or nothing.
+priv fn difference(got: [str], wanted: [str]) -> Option<str> {
+    let before = ""
+    for i in 0..std.num.max(got.len(), wanted.len()) {
+        let g = if i < got.len() { got[i].clone() } else { "(nothing)" }
+        let w = if i < wanted.len() { wanted[i].clone() } else { "(nothing)" }
+        if g != w {
+            return .Some("  line ${i + 2}: frame, words drawn: wanted ${head(w)}, got ${head(g)}; the frame before drew up to ${head(before)}\n  only recorded: ${few(missing(w, g))}\n  only here:     ${few(missing(g, w))}")
+        }
+        before = w
+    }
+    .None
+}
+
+priv fn head(line: str) -> str {
+    let words = line.split(" ")
+    if words.len() < 2 { line.clone() } else { "${words[0]} ${words[1]}" }
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$line\n")) ?? () }
+
+/// Compares every recorded scene of one system, prints the outcome, and says whether all agree.
+/// `ONLY` picks the scenes whose name has that text; `GOLDEN_OUT` names an existing folder that
+/// gets what was replayed, in files like the recordings.
+pub fn check<S: weathrz.animation.System + std.Storable>(id: str, make: (Setup, mut weathrz.rng.Rng) -> S) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+{
+    check_by(id) { s => play(s, make) }
+}
+
+/// The same for anything that can be replayed from its first line.
+pub fn check_by(id: str, replay: Setup -> Vec<str>) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let Some(dir) = std.sys.Env.var("GOLDEN_DIR") else {
+        std.sys.Stdio.eprintln("set GOLDEN_DIR to the folder that holds frames/")
+        return false
+    }
+    let only = std.sys.Env.var("ONLY") ?? ""
+    let entries = std.sys.Fs.list("$dir/frames/$id") catch { e => {
+        std.sys.Stdio.eprintln("$id: no recordings ($e)")
+        return false
+    } }
+    let names = entries.map { entry => entry.name.clone() }
+    names.sort()
+    let good = 0u64
+    let bad = 0u64
+    for name in names {
+        if !only.is_empty() && !name.contains(only) { continue }
+        let text = std.sys.Fs.read_text("$dir/frames/$id/$name") catch { _ => {
+            std.sys.Stdio.eprintln("$id/$name: cannot be read")
+            return false
+        } }
+        let wanted = text.trim().split("\n")
+        let got = replay(Setup.parse(wanted[0]))
+        if std.sys.Env.var("GOLDEN_OUT") is .Some(out) {
+            std.sys.write_text("$out/$name", "${wanted[0]}\n${weathrz.util.join(got, "\n")}\n") catch { e => {
+                std.sys.Stdio.eprintln("$out/$name: not written ($e)")
+                return false
+            } }
+        }
+        if difference(got, wanted[1..]) is .Some(where_) {
+            bad += 1
+            say("DIFFERS $id/$name\n  ${wanted[0]}\n$where_")
+        } else {
+            good += 1
+            say("OK $id/$name")
+        }
+    }
+    say("$id: $good OK, $bad differ")
+    bad == 0
+}

@@ -1,0 +1,145 @@
+/// Halloween nights: a bat crosses the sky, sometimes with one or two small ones behind it.
+namespace weathrz.animation
+
+pub const BATS_ID: str = "halloween_bats"
+const FLAP_TICKS: u32 = 5
+const FLUTTER_TICKS: u32 = 10
+const FIRST_BATS_FRAMES: (u32, u32) = (90, 240)
+const NEXT_BATS_FRAMES: (u32, u32) = (600, 1200)
+
+/// One size of bat, with its wings up and down.
+struct BatArt { up: Vec<ArtCell>, down: Vec<ArtCell>, width: u16, height: u16 }
+
+struct Bat {
+    is_big: bool
+    x: f32
+    row: u16
+    flutter: i32 = 0
+}
+
+pub struct Bats {
+    priv big: BatArt
+    priv small: BatArt
+    priv bats: Vec<Bat>
+    priv step: f32
+    priv tick: u32
+    priv frames_until_flight: Option<u32>
+    priv rain: weathrz.weather.RainIntensity
+}
+
+priv fn bat_art(up: Vec<str>, down: Vec<str>) -> BatArt {
+    BatArt {
+        up: art_cells(up, []), down: art_cells(down, []),
+        width: std.num.max(rows_width(up), rows_width(down)).to_u16(), height: up.len().to_u16(),
+    }
+}
+
+/// The rows as they are in the file, so that both wing poses keep the body in the same column.
+priv fn bat_rows(text: str) -> Vec<str> {
+    let rows = text.lines()
+    rows.retain { row => !row.starts_with("#") }
+    rows
+}
+
+pub fn Bats.new() -> Bats {
+    Bats {
+        big: bat_art(bat_rows(weathrz.assets.HALLOWEEN_BAT_UP), bat_rows(weathrz.assets.HALLOWEEN_BAT_DOWN)),
+        small: bat_art(["^v^"], ["-v-"]),
+        bats: [], step: 0.0, tick: 0, frames_until_flight: .None, rain: .Light,
+    }
+}
+
+priv fn wings_up(tick: u32) -> bool { tick / FLAP_TICKS % 2 == 0 }
+
+priv fn advance_bats(mut b: Bats, width: u16, band: SkyBand, mut rng: weathrz.rng.Rng) {
+    b.tick = b.tick.wrapping_add(1)
+    if b.bats.is_empty() {
+        let wait = b.frames_until_flight ?? rng.pick_u32(FIRST_BATS_FRAMES.0, FIRST_BATS_FRAMES.1)
+        b.frames_until_flight = .Some(weathrz.util.less32(wait, 1))
+        if wait > 0 { return }
+        if band.height() > 0 {
+            send_bats(mut b, width, band, mut rng)
+        } else {
+            rest_bats(mut b, mut rng)
+        }
+        return
+    }
+    let flutter = b.tick % FLUTTER_TICKS == 0
+    for bat in mut b.bats {
+        bat.x += b.step
+        if flutter { bat.flutter = rng.pick_i32(-1, 1) }
+    }
+    for bat in b.bats {
+        let bat_width = if bat.is_big { b.big.width } else { b.small.width }
+        let still_here = if b.step > 0.0 { bat.x < width.to_f32() } else { bat.x + bat_width.to_f32() > 0.0 }
+        if still_here { return }
+    }
+    b.bats.clear()
+    rest_bats(mut b, mut rng)
+}
+
+priv fn rest_bats(mut b: Bats, mut rng: weathrz.rng.Rng) {
+    b.frames_until_flight = .Some(rng.pick_u32(NEXT_BATS_FRAMES.0, NEXT_BATS_FRAMES.1))
+}
+
+/// Sends a bat in from one side, big when the sky has room, with small ones trailing it.
+priv fn send_bats(mut b: Bats, width: u16, band: SkyBand, mut rng: weathrz.rng.Rng) {
+    let rightward = rng.chance(0.5)
+    let speed = rng.span(0.5, 0.8)
+    b.step = if rightward { speed } else { - speed }
+    let is_big = band.height() >= b.big.height
+    let lead_height = if is_big { b.big.height } else { b.small.height }
+    let small_width = b.small.width.to_f32()
+    let ahead = if is_big { b.big.width.to_f32() } else { small_width }
+    let x = if rightward { - ahead } else { width.to_f32() }
+    b.bats.push(Bat { is_big, x, row: band.top + rng.pick_u16(0, band.height() - lead_height) })
+    for _ in 0..rng.pick_u32(0, 2) {
+        let gap = rng.pick_i32(3, 8).to_f32()
+        x = if rightward { x - gap - small_width } else { x + ahead + gap }
+        ahead = small_width
+        b.bats.push(Bat { is_big: false, x, row: band.top + rng.pick_u16(0, band.height() - 1) })
+    }
+}
+
+/// Every character of the bats that is on the pane and in the band, as `(column, row, character)`.
+priv fn bat_cells(b: Bats, width: u16, band: SkyBand) -> Vec<(u16, u16, u32)> {
+    let out: Vec<(u16, u16, u32)> = []
+    for bat in b.bats { push_bat(mut out, if bat.is_big { b.big } else { b.small }, bat, wings_up(b.tick), width, band) }
+    out
+}
+
+priv fn push_bat(mut out: Vec<(u16, u16, u32)>, art: BatArt, bat: Bat, up: bool, width: u16, band: SkyBand) {
+    let lowest = std.num.max(weathrz.util.less16(band.bottom, art.height), band.top).to_i32()
+    let top = std.num.clamp(bat.row.to_i32() + bat.flutter, band.top.to_i32(), lowest).to_u16()
+    let left = bat.x.floor().to_i32()
+    for cell in if up { art.up } else { art.down } {
+        let x = left + cell.dx.to_i32()
+        let y = top + cell.dy
+        if x >= 0 && x < width.to_i32() && y < band.bottom { out.push((x.to_u16(), y, cell.ch)) }
+    }
+}
+
+pub impl System for Bats {
+    fn id(s: Self) -> str { BATS_ID }
+
+    fn layer(s: Self) -> RenderLayer { .Background }
+
+    /// Light rain does not keep them in.
+    fn is_active(s: Self, ctx: FrameContext) -> bool {
+        let sky = ctx.conditions
+        ctx.events.has(.Halloween) && !sky.sun.is_day && !sky.is_thunderstorm && !sky.is_foggy && !sky.is_snowing
+            && !(s.rain is .Heavy | .Storm)
+    }
+
+    fn on_rain_intensity(mut s: Self, intensity: weathrz.weather.RainIntensity) { s.rain = intensity }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {
+        advance_bats(mut s, ctx.size.width, SkyBand.below_hud(ctx.skyline_y), mut rng)
+    }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        for cell in bat_cells(s, ctx.size.width, SkyBand.below_hud(ctx.skyline_y)) {
+            r.render_char(cell.0, cell.1, cell.2, ctx.colors.bats)
+        }
+    }
+}

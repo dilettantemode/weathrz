@@ -1,0 +1,75 @@
+/// Paper lanterns that rise over the roof on a clear Waisak night.
+namespace weathrz.animation
+
+pub const LANTERNS_ID: str = "waisak_lanterns"
+
+const LANTERN: str = ".-.\n|_|"
+const LANTERN_MASK: str = "yyy\nooo"
+const MOST_LANTERNS: u64 = 6
+const LAUNCH_CHANCE: f64 = 1.0 / 90.0
+const SLOWEST_RISE: f32 = 0.02
+const FASTEST_RISE: f32 = 0.04
+
+@derive(Copy)
+struct SkyLantern { x: f32, y: f32, rise: f32 }
+
+pub struct Lanterns {
+    priv shape: Vec<HolidayCell>
+    priv lanterns: Vec<SkyLantern>
+    priv drift: f32
+}
+
+pub fn Lanterns.new() -> Lanterns { Lanterns { shape: holiday_cells(LANTERN, LANTERN_MASK), lanterns: [], drift: 0.0 } }
+
+priv fn advance_lanterns(
+    mut l: Lanterns, launching: bool, width: u16, band: SkyBand, launch_y: u16, mut rng: weathrz.rng.Rng,
+) {
+    let drift = l.drift
+    for lantern in mut l.lanterns {
+        lantern.y -= lantern.rise
+        lantern.x += drift
+    }
+    let top = band.top.to_f32()
+    let right = width.to_f32()
+    l.lanterns.retain { lantern => lantern.y >= top && lantern.x > -3.0 && lantern.x < right }
+    let room = launching && width > 6 && launch_y > band.top && l.lanterns.len() < MOST_LANTERNS
+    if room && rng.chance(LAUNCH_CHANCE) {
+        let x = rng.span(2.0, right - 4.0)
+        let rise = rng.span(SLOWEST_RISE, FASTEST_RISE)
+        l.lanterns.push(SkyLantern { x, y: launch_y.to_f32(), rise })
+    }
+}
+
+priv fn placed_lanterns(l: Lanterns, size: Size) -> Vec<Placed> {
+    let out: Vec<Placed> = []
+    for lantern in l.lanterns {
+        let x = lantern.x.round().to_i32()
+        let y = lantern.y.round().to_i32()
+        for cell in l.shape { push_cell(mut out, cell, x, y, size) }
+    }
+    out
+}
+
+priv fn lanterns_launch(ctx: FrameContext) -> bool {
+    let sky = ctx.conditions
+    ctx.events.has(.Waisak) && !sky.sun.is_day && !rain_or_snow_falls(sky) && !sky.is_foggy
+}
+
+pub impl System for Lanterns {
+    fn id(s: Self) -> str { LANTERNS_ID }
+
+    fn layer(s: Self) -> RenderLayer { .Background }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool { !s.lanterns.is_empty() || lanterns_launch(ctx) }
+
+    fn on_wind(mut s: Self, wind: Wind) { s.drift = cloud_drift(wind.speed_kmh, wind.direction_deg) }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {
+        let band = SkyBand.below_hud(ctx.skyline_y)
+        advance_lanterns(mut s, lanterns_launch(ctx), ctx.size.width, band, band.bottom - 2, mut rng)
+    }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        draw_placed(mut r, placed_lanterns(s, ctx.size), ctx.colors.palette)
+    }
+}

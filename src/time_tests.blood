@@ -1,0 +1,43 @@
+namespace weathrz.time
+
+test "a clock reading takes itself apart" {
+    let c = Civil.of(2026, 10, 31, 21, 5)
+    assert c.year() == 2026 && c.month() == 10 && c.day() == 31
+    assert c.hour() == 21 && c.minute() == 5 && c.second() == 0
+    assert c.weekday() is .Sat
+    assert "$c" == "2026-10-31T21:05:00"
+}
+
+test "days before 1970 still split at midnight" {
+    let c = Civil.of(1969, 12, 31, 23, 59)
+    assert c.day() == 31 && c.hour() == 23
+    assert c.plus(MINUTE).year() == 1970
+}
+
+test "a zone moves a moment both ways" {
+    let c = Civil.of(2026, 1, 1, 0, 30)
+    let at = c.to_utc(7 * 3600)
+    assert "$at" == "2025-12-31T17:30:00Z"
+    assert at.to_civil(7 * 3600) == c
+}
+
+test "impossible days and times are refused" {
+    assert day(2026, 2, 29) is .None
+    assert day(2028, 2, 29) is .Some(_)
+    assert day(2026, 13, 1) is .None
+    assert Tod.parse("06:05") == .Some(Tod.of(6, 5))
+    assert Tod.parse("06:05:09") == .Some(Tod { secs: 21909 })
+    assert Tod.parse("24:00") is .None && Tod.parse("6") is .None && Tod.parse("a:b") is .None
+}
+
+test "a time of day in JSON keeps its seconds" {
+    assert std.json.encode(Tod { secs: 21909 }) == "\"06:05:09\""
+    assert std.json.decode<Tod>("\"06:05:00\"")? == Tod.of(6, 5)
+    assert try { std.json.decode<Tod>("\"noon\"")? } is .Err(_)
+}
+
+test "a day is read from its numbers" {
+    assert parse_day("2026-10-31") == day(2026, 10, 31)
+    assert parse_day("2026-1-5") == day(2026, 1, 5)
+    for bad in ["2026-02-30", "31-10-2026", "2026-10", "2026-10-31-1", "", "a-b-c"] { assert parse_day(bad) is .None }
+}

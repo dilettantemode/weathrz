@@ -1,0 +1,372 @@
+/// Every animation, in drawing order, and what each is told and allowed to do.
+///
+/// Each system is a field, and a slot number picks one.
+namespace weathrz.animation_manager
+
+/// What falls silent on a day of silence.
+pub const CALM_QUIET: [str; 15] = [
+    "airplanes", "birds", "chimney_smoke",
+    weathrz.animation.KITE_ID, weathrz.animation.FIREWORKS_ID, weathrz.animation.HANGINGS_ID,
+    weathrz.animation.GROUND_ID, weathrz.animation.LANTERNS_ID, weathrz.animation.MUDIK_CARS_ID,
+    weathrz.animation.FLAGPOLE_ID, weathrz.animation.BUNTING_ID, weathrz.animation.BONFIRE_ID,
+    weathrz.animation.HOLI_ID, weathrz.animation.SONGKRAN_ID, weathrz.animation.CONFETTI_ID,
+]
+
+const SLOTS: u64 = 29
+
+/// News for every system.
+pub enum News {
+    Resized { size: weathrz.animation.Size }
+    Wind { wind: weathrz.animation.Wind }
+    Rain { intensity: weathrz.weather.RainIntensity }
+    Snow { intensity: weathrz.weather.SnowIntensity }
+    Fog { intensity: weathrz.weather.FogIntensity }
+    MoonPhase { phase: f64 }
+}
+
+/// The parts of a frame that are the same for every system.
+pub struct FrameInputs {
+    pub state: view weathrz.app_state.AppState
+    pub layout: weathrz.scene.SceneLayout
+    pub colors: view weathrz.theme.ElementColors
+    pub events: view weathrz.events.ActiveEvents
+    pub now_ns: u64
+}
+
+struct Slot {
+    index: u64
+    id: str
+    layer: weathrz.animation.RenderLayer
+    drawn_before: Option<str>
+    quiet_when_calm: bool
+}
+
+pub struct AnimationManager {
+    priv stars: weathrz.animation.Stars
+    priv moon: weathrz.animation.Moon
+    priv fireflies: weathrz.animation.Fireflies
+    priv birds: weathrz.animation.Birds
+    priv sun: weathrz.animation.Sun
+    priv clouds: weathrz.animation.Clouds
+    priv far_rain: weathrz.animation.Raindrops
+    priv thunderstorm: weathrz.animation.Thunderstorm
+    priv fireworks: weathrz.animation.Fireworks
+    priv lanterns: weathrz.animation.Lanterns
+    priv flyers: weathrz.animation.Flyers
+    priv bats: weathrz.animation.Bats
+    priv smoke: weathrz.animation.ChimneySmoke
+    priv pumpkins: weathrz.animation.Pumpkins
+    priv christmas_lights: weathrz.animation.ChristmasLights
+    priv hangings: weathrz.animation.Hangings
+    priv bunting: weathrz.animation.Bunting
+    priv flagpole: weathrz.animation.Flagpole
+    priv bonfire: weathrz.animation.Bonfire
+    priv holi: weathrz.animation.HoliColours
+    priv songkran: weathrz.animation.Songkran
+    priv ground: weathrz.animation.HolidayGround
+    priv cars: weathrz.animation.MudikCars
+    priv kite: weathrz.animation.Kite
+    priv near_rain: weathrz.animation.Raindrops
+    priv snow: weathrz.animation.Snow
+    priv fog: weathrz.animation.Fog
+    priv leaves: weathrz.animation.FallingLeaves
+    priv confetti: weathrz.animation.Confetti
+    /// The systems that are not hidden, in the order they are updated.
+    priv slots: Vec<Slot>
+    /// The same ones in the order they are drawn.
+    priv drawn: Vec<Slot>
+    priv show_leaves: bool
+}
+
+priv fn describe<S: weathrz.animation.System>(system: S, index: u64) -> Slot {
+    let id = system.id()
+    let quiet_when_calm = weathrz.util.has(CALM_QUIET, id)
+    Slot { index, id, layer: system.layer(), drawn_before: system.drawn_before(), quiet_when_calm }
+}
+
+priv fn position(slots: Vec<Slot>, id: str) -> Option<u64> {
+    for i in 0..slots.len() { if slots[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Moves every system that must be drawn before another of its layer to just before it.
+priv fn draw_order(slots: Vec<Slot>) -> Vec<Slot> {
+    let order = slots.clone()
+    for slot in slots {
+        let .Some(target) = slot.drawn_before else { continue }
+        if position(order, slot.id) is .Some(from) && position(order, target) is .Some(to) {
+            if from > to && order[to].layer == slot.layer {
+                if (try order.remove(from)) is .Ok(moved) { order.insert(to, moved.clone()) ?? () }
+            }
+        }
+    }
+    order
+}
+
+/// The moon biker stays home when there is no moon to cross.
+priv fn for_hidden(hidden: weathrz.hide.HideSet, flyers: weathrz.animation.FlyerSettings) -> weathrz.animation.FlyerSettings {
+    let settings = flyers.clone()
+    settings.moon_hidden = hidden.hides_system("moon")
+    settings
+}
+
+pub fn AnimationManager.new(
+    width: u16, height: u16, show_leaves: bool, hidden: weathrz.hide.HideSet,
+    flyers: weathrz.animation.FlyerSettings, kite_preview: bool, mut rng: weathrz.rng.Rng,
+) -> AnimationManager {
+    let m = AnimationManager {
+        // Behind the house.
+        stars: weathrz.animation.Stars.new(width, height, mut rng),
+        moon: weathrz.animation.Moon.new(width, height, .None),
+        fireflies: weathrz.animation.Fireflies.new(width, height),
+        birds: weathrz.animation.Birds.new(),
+        sun: weathrz.animation.Sun.new(),
+        clouds: weathrz.animation.Clouds.new(width, height),
+        far_rain: weathrz.animation.Raindrops.new(.Far, width, height, .Light, mut rng),
+        thunderstorm: weathrz.animation.Thunderstorm.new(width, height, mut rng),
+        fireworks: weathrz.animation.Fireworks.new(),
+        lanterns: weathrz.animation.Lanterns.new(),
+        flyers: weathrz.animation.Flyers.new(for_hidden(hidden, flyers)),
+        bats: weathrz.animation.Bats.new(),
+        // On and around the house.
+        smoke: weathrz.animation.ChimneySmoke.new(),
+        pumpkins: weathrz.animation.Pumpkins.new(),
+        christmas_lights: weathrz.animation.ChristmasLights.new(),
+        hangings: weathrz.animation.Hangings.new(),
+        bunting: weathrz.animation.Bunting.new(),
+        flagpole: weathrz.animation.Flagpole.new(),
+        bonfire: weathrz.animation.Bonfire.new(),
+        holi: weathrz.animation.HoliColours.new(),
+        songkran: weathrz.animation.Songkran.new(),
+        ground: weathrz.animation.HolidayGround.new(),
+        cars: weathrz.animation.MudikCars.new(),
+        kite: weathrz.animation.Kite.new(kite_preview),
+        // In front of everything.
+        near_rain: weathrz.animation.Raindrops.new(.Near, width, height, .Light, mut rng),
+        snow: weathrz.animation.Snow.new(width, height, .Light, mut rng),
+        fog: weathrz.animation.Fog.new(width, height, .Light),
+        leaves: weathrz.animation.FallingLeaves.new(width, height, mut rng),
+        confetti: weathrz.animation.Confetti.new(),
+        slots: [], drawn: [], show_leaves,
+    }
+    for index in 0..SLOTS {
+        let slot = m.describe_slot(index)
+        if !hidden.hides_system(slot.id) { m.slots.push(move slot) }
+    }
+    m.drawn = draw_order(m.slots)
+    m
+}
+
+priv fn AnimationManager.describe_slot(m: AnimationManager, index: u64) -> Slot {
+    match index {
+        0 => describe(m.stars, index)
+        1 => describe(m.moon, index)
+        2 => describe(m.fireflies, index)
+        3 => describe(m.birds, index)
+        4 => describe(m.sun, index)
+        5 => describe(m.clouds, index)
+        6 => describe(m.far_rain, index)
+        7 => describe(m.thunderstorm, index)
+        8 => describe(m.fireworks, index)
+        9 => describe(m.lanterns, index)
+        10 => describe(m.flyers, index)
+        11 => describe(m.bats, index)
+        12 => describe(m.smoke, index)
+        13 => describe(m.pumpkins, index)
+        14 => describe(m.christmas_lights, index)
+        15 => describe(m.hangings, index)
+        16 => describe(m.bunting, index)
+        17 => describe(m.flagpole, index)
+        18 => describe(m.bonfire, index)
+        19 => describe(m.holi, index)
+        20 => describe(m.songkran, index)
+        21 => describe(m.ground, index)
+        22 => describe(m.cars, index)
+        23 => describe(m.kite, index)
+        24 => describe(m.near_rain, index)
+        25 => describe(m.snow, index)
+        26 => describe(m.fog, index)
+        27 => describe(m.leaves, index)
+        _ => describe(m.confetti, index)
+    }
+}
+
+priv fn hear<S: weathrz.animation.System>(mut system: S, news: News) {
+    match news {
+        .Resized { size } => system.on_resize(size)
+        .Wind { wind } => system.on_wind(wind)
+        .Rain { intensity } => system.on_rain_intensity(intensity)
+        .Snow { intensity } => system.on_snow_intensity(intensity)
+        .Fog { intensity } => system.on_fog_intensity(intensity)
+        .MoonPhase { phase } => system.on_moon_phase(phase)
+    }
+}
+
+priv fn AnimationManager.tell_slot(mut m: AnimationManager, index: u64, news: News) {
+    match index {
+        0 => hear(mut m.stars, news)
+        1 => hear(mut m.moon, news)
+        2 => hear(mut m.fireflies, news)
+        3 => hear(mut m.birds, news)
+        4 => hear(mut m.sun, news)
+        5 => hear(mut m.clouds, news)
+        6 => hear(mut m.far_rain, news)
+        7 => hear(mut m.thunderstorm, news)
+        8 => hear(mut m.fireworks, news)
+        9 => hear(mut m.lanterns, news)
+        10 => hear(mut m.flyers, news)
+        11 => hear(mut m.bats, news)
+        12 => hear(mut m.smoke, news)
+        13 => hear(mut m.pumpkins, news)
+        14 => hear(mut m.christmas_lights, news)
+        15 => hear(mut m.hangings, news)
+        16 => hear(mut m.bunting, news)
+        17 => hear(mut m.flagpole, news)
+        18 => hear(mut m.bonfire, news)
+        19 => hear(mut m.holi, news)
+        20 => hear(mut m.songkran, news)
+        21 => hear(mut m.ground, news)
+        22 => hear(mut m.cars, news)
+        23 => hear(mut m.kite, news)
+        24 => hear(mut m.near_rain, news)
+        25 => hear(mut m.snow, news)
+        26 => hear(mut m.fog, news)
+        27 => hear(mut m.leaves, news)
+        _ => hear(mut m.confetti, news)
+    }
+}
+
+pub fn AnimationManager.tell(mut m: AnimationManager, news: News) {
+    for index in 0..SLOTS { m.tell_slot(index, news) }
+}
+
+/// Moves a system by one frame if it is active; answers whether it is.
+priv fn step<S: weathrz.animation.System>(
+    mut system: S, ctx: weathrz.animation.FrameContext, mut rng: weathrz.rng.Rng, mut commands: weathrz.animation.FrameCommands,
+) -> bool {
+    if !system.is_active(ctx) { return false }
+    system.update(ctx, mut rng, mut commands)
+    true
+}
+
+priv fn AnimationManager.step_slot(
+    mut m: AnimationManager, index: u64, ctx: weathrz.animation.FrameContext,
+    mut rng: weathrz.rng.Rng, mut commands: weathrz.animation.FrameCommands,
+) -> bool {
+    match index {
+        0 => step(mut m.stars, ctx, mut rng, mut commands)
+        1 => step(mut m.moon, ctx, mut rng, mut commands)
+        2 => step(mut m.fireflies, ctx, mut rng, mut commands)
+        3 => step(mut m.birds, ctx, mut rng, mut commands)
+        4 => step(mut m.sun, ctx, mut rng, mut commands)
+        5 => step(mut m.clouds, ctx, mut rng, mut commands)
+        6 => step(mut m.far_rain, ctx, mut rng, mut commands)
+        7 => step(mut m.thunderstorm, ctx, mut rng, mut commands)
+        8 => step(mut m.fireworks, ctx, mut rng, mut commands)
+        9 => step(mut m.lanterns, ctx, mut rng, mut commands)
+        10 => step(mut m.flyers, ctx, mut rng, mut commands)
+        11 => step(mut m.bats, ctx, mut rng, mut commands)
+        12 => step(mut m.smoke, ctx, mut rng, mut commands)
+        13 => step(mut m.pumpkins, ctx, mut rng, mut commands)
+        14 => step(mut m.christmas_lights, ctx, mut rng, mut commands)
+        15 => step(mut m.hangings, ctx, mut rng, mut commands)
+        16 => step(mut m.bunting, ctx, mut rng, mut commands)
+        17 => step(mut m.flagpole, ctx, mut rng, mut commands)
+        18 => step(mut m.bonfire, ctx, mut rng, mut commands)
+        19 => step(mut m.holi, ctx, mut rng, mut commands)
+        20 => step(mut m.songkran, ctx, mut rng, mut commands)
+        21 => step(mut m.ground, ctx, mut rng, mut commands)
+        22 => step(mut m.cars, ctx, mut rng, mut commands)
+        23 => step(mut m.kite, ctx, mut rng, mut commands)
+        24 => step(mut m.near_rain, ctx, mut rng, mut commands)
+        25 => step(mut m.snow, ctx, mut rng, mut commands)
+        26 => step(mut m.fog, ctx, mut rng, mut commands)
+        27 => step(mut m.leaves, ctx, mut rng, mut commands)
+        _ => step(mut m.confetti, ctx, mut rng, mut commands)
+    }
+}
+
+priv fn AnimationManager.draw_slot(mut m: AnimationManager, index: u64, mut r: weathrz.render.Renderer, ctx: weathrz.animation.FrameContext) {
+    match index {
+        0 => m.stars.render(mut r, ctx)
+        1 => m.moon.render(mut r, ctx)
+        2 => m.fireflies.render(mut r, ctx)
+        3 => m.birds.render(mut r, ctx)
+        4 => m.sun.render(mut r, ctx)
+        5 => m.clouds.render(mut r, ctx)
+        6 => m.far_rain.render(mut r, ctx)
+        7 => m.thunderstorm.render(mut r, ctx)
+        8 => m.fireworks.render(mut r, ctx)
+        9 => m.lanterns.render(mut r, ctx)
+        10 => m.flyers.render(mut r, ctx)
+        11 => m.bats.render(mut r, ctx)
+        12 => m.smoke.render(mut r, ctx)
+        13 => m.pumpkins.render(mut r, ctx)
+        14 => m.christmas_lights.render(mut r, ctx)
+        15 => m.hangings.render(mut r, ctx)
+        16 => m.bunting.render(mut r, ctx)
+        17 => m.flagpole.render(mut r, ctx)
+        18 => m.bonfire.render(mut r, ctx)
+        19 => m.holi.render(mut r, ctx)
+        20 => m.songkran.render(mut r, ctx)
+        21 => m.ground.render(mut r, ctx)
+        22 => m.cars.render(mut r, ctx)
+        23 => m.kite.render(mut r, ctx)
+        24 => m.near_rain.render(mut r, ctx)
+        25 => m.snow.render(mut r, ctx)
+        26 => m.fog.render(mut r, ctx)
+        27 => m.leaves.render(mut r, ctx)
+        _ => m.confetti.render(mut r, ctx)
+    }
+}
+
+priv fn context(frame: FrameInputs, show_leaves: bool) -> weathrz.animation.FrameContext {
+    let layout = frame.layout
+    weathrz.animation.FrameContext {
+        size: weathrz.animation.Size { width: layout.width, height: layout.height },
+        horizon_y: layout.ground_y, skyline_y: layout.skyline_y,
+        conditions: frame.state.weather_conditions, state: frame.state, show_leaves,
+        chimney: layout.chimney, door: layout.door,
+        colors: frame.colors, events: frame.events, now_ns: frame.now_ns,
+    }
+}
+
+/// Moves everything by one frame without drawing it.
+pub fn AnimationManager.advance(mut m: AnimationManager, frame: FrameInputs, mut rng: weathrz.rng.Rng) {
+    if frame.layout.width == 0 || frame.layout.height == 0 { return }
+    let ctx = context(frame, m.show_leaves)
+    let calm = frame.events.calm()
+    let commands = weathrz.animation.FrameCommands {}
+    for i in 0..m.slots.len() {
+        if calm && m.slots[i].quiet_when_calm { continue }
+        let index = m.slots[i].index
+        let _ = m.step_slot(index, ctx, mut rng, mut commands)
+    }
+}
+
+/// Moves and draws one layer.
+/// Some flyers go behind the clouds and others in front, so the order changes with the flight.
+priv fn AnimationManager.follow_flight(mut m: AnimationManager) {
+    let .Some(at) = position(m.slots, weathrz.animation.FLYERS_ID) else { return }
+    let before = m.flyers.drawn_before()
+    if m.slots[at].drawn_before == before { return }
+    m.slots[at].drawn_before = before
+    m.drawn = draw_order(m.slots)
+}
+
+pub fn AnimationManager.render(
+    mut m: AnimationManager, mut r: weathrz.render.Renderer, layer: weathrz.animation.RenderLayer,
+    frame: FrameInputs, mut rng: weathrz.rng.Rng,
+) {
+    if frame.layout.width == 0 || frame.layout.height == 0 { return }
+    let ctx = context(frame, m.show_leaves)
+    let calm = frame.events.calm()
+    let commands = weathrz.animation.FrameCommands {}
+    m.follow_flight()
+    for i in 0..m.drawn.len() {
+        if m.drawn[i].layer != layer || (calm && m.drawn[i].quiet_when_calm) { continue }
+        let index = m.drawn[i].index
+        if m.step_slot(index, ctx, mut rng, mut commands) { m.draw_slot(index, mut r, ctx) }
+    }
+    if commands.flash_screen { r.flash_screen(frame.colors.lightning[0]) }
+}

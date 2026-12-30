@@ -1,0 +1,404 @@
+/// Where the sun and moon stand, computed from the place and the moment.
+/// Inside this file a moment is `f64` seconds since 1970, UTC, and every angle is in degrees.
+namespace weathrz.astro
+
+const UNIX_EPOCH_JULIAN_DAY: f64 = 2_440_587.5
+const J2000_JULIAN_DAY: f64 = 2_451_545.0
+const SECONDS_PER_DAY: f64 = 86_400.0
+const DAYS_PER_CENTURY: f64 = 36_525.0
+const MINUTES_PER_DAY: f64 = 1_440.0
+const DEGREE: f64 = 0.017_453_292_519_943_295
+const RADIAN: f64 = 57.295_779_513_082_32
+/// The sun's centre at sunrise and sunset, a little under the horizon.
+const SUNRISE_ZENITH_DEG: f64 = 90.833
+const SCAN_STEP_SECS: f64 = 600.0
+const DAY_SCAN_STEPS: u64 = 144
+const MOON_SCAN_STEPS: u64 = 156
+/// Halving a scan step this often leaves about a seventh of a second.
+const CROSSING_HALVINGS: u64 = 12
+const DELTA_T_SECONDS: f64 = 69.0
+const SYNODIC_DAYS: f64 = 29.530_588_861
+/// What the planets add to a lunation: days, then the angle's start, its rate and its bend.
+const PLANETS: [(f64, f64, f64, f64); 14] = [
+    (0.000_325, 299.77, 0.107_408, -0.009_173),
+    (0.000_165, 251.88, 0.016_321, 0.0),
+    (0.000_164, 251.83, 26.651_886, 0.0),
+    (0.000_126, 349.42, 36.412_478, 0.0),
+    (0.000_110, 84.66, 18.206_239, 0.0),
+    (0.000_062, 141.74, 53.303_771, 0.0),
+    (0.000_060, 207.14, 2.453_732, 0.0),
+    (0.000_056, 154.84, 7.306_860, 0.0),
+    (0.000_047, 34.52, 27.261_239, 0.0),
+    (0.000_042, 207.19, 0.121_824, 0.0),
+    (0.000_040, 291.34, 1.844_379, 0.0),
+    (0.000_037, 161.72, 24.198_154, 0.0),
+    (0.000_035, 239.56, 25.513_099, 0.0),
+    (0.000_023, 331.55, 3.592_518, 0.0),
+]
+
+@derive(Copy, Eq)
+pub struct SunSky {
+    pub elevation_deg: f64
+    pub azimuth_deg: f64
+    pub noon_elevation_deg: f64
+    /// How far through the day the sun is, 0 at sunrise and 1 at sunset.
+    pub day_progress: Option<f64>
+}
+
+@derive(Copy, Eq)
+pub struct MoonSky {
+    pub altitude_deg: f64
+    pub azimuth_deg: f64
+    /// Where the lit edge faces, clockwise from the top of the disc.
+    pub limb_deg: f64
+    pub elongation_deg: f64
+    /// How far along its path the moon is, 0 at moonrise and 1 at moonset.
+    pub progress: Option<f64>
+    pub peak_deg: f64
+}
+
+@derive(Copy, Eq)
+pub enum Phase { New, Full }
+
+@derive(Copy)
+struct Equatorial { right_ascension: f64, declination: f64 }
+
+/// The moon's time above the horizon, in seconds from the moment asked about.
+@derive(Copy)
+struct UpSpan { rise: f64, set: f64, peak: f64 }
+
+priv fn sin_deg(x: f64) -> f64 { (x * DEGREE).sin() }
+priv fn cos_deg(x: f64) -> f64 { (x * DEGREE).cos() }
+priv fn tan_deg(x: f64) -> f64 { (x * DEGREE).tan() }
+priv fn asin_deg(x: f64) -> f64 { x.asin() * RADIAN }
+priv fn acos_deg(x: f64) -> f64 { x.acos() * RADIAN }
+priv fn atan2_deg(y: f64, x: f64) -> f64 { y.atan2(x) * RADIAN }
+priv fn turn(x: f64) -> f64 { x.rem_euclid(360.0) }
+
+priv fn unix_secs(at: weathrz.time.Utc) -> f64 { at.ms.to_f64() / 1000.0 }
+priv fn moment(secs: f64) -> weathrz.time.Utc { weathrz.time.Utc { ms: (secs * 1000.0).floor().to_i64() } }
+
+priv fn days_since_j2000(secs: f64) -> f64 {
+    secs / SECONDS_PER_DAY + UNIX_EPOCH_JULIAN_DAY - J2000_JULIAN_DAY
+}
+
+priv fn moon_longitude(t: f64) -> f64 {
+    218.32 + 481_267.881 * t + 6.29 * sin_deg(135.0 + 477_198.87 * t)
+        - 1.27 * sin_deg(259.3 - 413_335.36 * t)
+        + 0.66 * sin_deg(235.7 + 890_534.22 * t)
+        + 0.21 * sin_deg(269.9 + 954_397.74 * t)
+        - 0.19 * sin_deg(357.5 + 35_999.05 * t)
+        - 0.11 * sin_deg(186.5 + 966_404.03 * t)
+}
+
+priv fn low_precision_sun_longitude(d: f64) -> f64 {
+    let anomaly = 357.528 + 0.985_600_3 * d
+    280.460 + 0.985_647_4 * d + 1.915 * sin_deg(anomaly) + 0.020 * sin_deg(2.0 * anomaly)
+}
+
+/// How far the moon is ahead of the sun: 0 at new moon, 180 at full moon.
+pub fn moon_elongation_deg(at: weathrz.time.Utc) -> f64 {
+    let d = days_since_j2000(unix_secs(at))
+    turn(moon_longitude(d / DAYS_PER_CENTURY) - low_precision_sun_longitude(d))
+}
+
+/// The moon's age as a fraction of its cycle, 0 at new moon.
+pub fn moon_phase(at: weathrz.time.Utc) -> f64 { moon_elongation_deg(at) / 360.0 }
+
+pub fn sun_is_up(latitude: f64, longitude: f64, at: weathrz.time.Utc) -> bool {
+    sun_sky(latitude, longitude, at).elevation_deg > 90.0 - SUNRISE_ZENITH_DEG
+}
+
+pub fn sun_sky(latitude: f64, longitude: f64, at: weathrz.time.Utc) -> SunSky {
+    sun_sky_at(latitude, longitude, unix_secs(at))
+}
+
+priv fn sun_mean_longitude(t: f64) -> f64 { turn(280.46646 + t * (36_000.769_83 + t * 0.000_303_2)) }
+priv fn sun_mean_anomaly(t: f64) -> f64 { 357.52911 + t * (35_999.050_29 - 0.000_153_7 * t) }
+priv fn moon_node(t: f64) -> f64 { 125.04 - 1_934.136 * t }
+
+priv fn apparent_sun_longitude(t: f64) -> f64 {
+    let anomaly = sun_mean_anomaly(t)
+    let centre = sin_deg(anomaly) * (1.914_602 - t * (0.004_817 + 0.000_014 * t))
+        + sin_deg(2.0 * anomaly) * (0.019_993 - 0.000_101 * t)
+        + sin_deg(3.0 * anomaly) * 0.000_289
+    sun_mean_longitude(t) + centre - 0.005_69 - 0.004_78 * sin_deg(moon_node(t))
+}
+
+priv fn sun_sky_at(latitude: f64, longitude: f64, secs: f64) -> SunSky {
+    let t = days_since_j2000(secs) / DAYS_PER_CENTURY
+    let mean_longitude = sun_mean_longitude(t)
+    let anomaly = sun_mean_anomaly(t)
+    let eccentricity = 0.016_708_634 - t * (0.000_042_037 + 0.000_000_126_7 * t)
+    let mean_obliquity = 23.0
+        + (26.0 + (21.448 - t * (46.815 + t * (0.000_59 - t * 0.001_813))) / 60.0) / 60.0
+    let obliquity = mean_obliquity + 0.002_56 * cos_deg(moon_node(t))
+    let declination = asin_deg(sin_deg(obliquity) * sin_deg(apparent_sun_longitude(t)))
+    let half_tilt = tan_deg(obliquity / 2.0)
+    let y = half_tilt * half_tilt
+    let equation_of_time = 4.0
+        * ((y * sin_deg(2.0 * mean_longitude) - 2.0 * eccentricity * sin_deg(anomaly)
+            + 4.0 * eccentricity * y * sin_deg(anomaly) * cos_deg(2.0 * mean_longitude)
+            - 0.5 * y * y * sin_deg(4.0 * mean_longitude)
+            - 1.25 * eccentricity * eccentricity * sin_deg(2.0 * anomaly))
+            * RADIAN)
+    let utc_minutes = secs.floor().rem_euclid(SECONDS_PER_DAY) / 60.0
+    let solar_minutes = (utc_minutes + equation_of_time + 4.0 * longitude).rem_euclid(MINUTES_PER_DAY)
+    let hour_angle = solar_minutes / 4.0 - 180.0
+    let cos_zenith = sin_deg(latitude) * sin_deg(declination)
+        + cos_deg(latitude) * cos_deg(declination) * cos_deg(hour_angle)
+    let cos_sunset = (cos_deg(SUNRISE_ZENITH_DEG) - sin_deg(latitude) * sin_deg(declination))
+        / (cos_deg(latitude) * cos_deg(declination))
+    SunSky {
+        elevation_deg: 90.0 - acos_deg(cos_zenith.clamp(-1.0, 1.0)),
+        azimuth_deg: azimuth(latitude, declination, hour_angle),
+        noon_elevation_deg: 90.0 - (latitude - declination).abs(),
+        day_progress: if cos_sunset < 1.0 {
+            let half_day = if cos_sunset <= -1.0 { 180.0 } else { acos_deg(cos_sunset) }
+            .Some((hour_angle + half_day) / (2.0 * half_day))
+        } else {
+            .None
+        },
+    }
+}
+
+/// Clockwise from north.
+priv fn azimuth(latitude: f64, declination: f64, hour_angle: f64) -> f64 {
+    let east = sin_deg(hour_angle)
+    let south = cos_deg(hour_angle) * sin_deg(latitude) - tan_deg(declination) * cos_deg(latitude)
+    turn(atan2_deg(east, south) + 180.0)
+}
+
+priv fn to_equatorial(longitude: f64, latitude: f64, t: f64) -> Equatorial {
+    let tilt = 23.4393 - 0.013 * t
+    let sine = sin_deg(latitude) * cos_deg(tilt) + cos_deg(latitude) * sin_deg(tilt) * sin_deg(longitude)
+    let across = sin_deg(longitude) * cos_deg(tilt) - tan_deg(latitude) * sin_deg(tilt)
+    Equatorial {
+        right_ascension: turn(atan2_deg(across, cos_deg(longitude))),
+        declination: asin_deg(sine.clamp(-1.0, 1.0)),
+    }
+}
+
+priv fn moon_place(t: f64) -> Equatorial {
+    let latitude = 5.13 * sin_deg(93.3 + 483_202.03 * t) + 0.28 * sin_deg(228.2 + 960_400.87 * t)
+        - 0.28 * sin_deg(318.3 + 6_003.18 * t)
+        - 0.17 * sin_deg(217.6 - 407_332.20 * t)
+    to_equatorial(moon_longitude(t), latitude, t)
+}
+
+priv fn moon_parallax(t: f64) -> f64 {
+    0.9508
+        + 0.0518 * cos_deg(135.0 + 477_198.87 * t)
+        + 0.0095 * cos_deg(259.3 - 413_335.36 * t)
+        + 0.0078 * cos_deg(235.7 + 890_534.22 * t)
+        + 0.0028 * cos_deg(269.9 + 954_397.74 * t)
+}
+
+priv fn sun_place(d: f64) -> Equatorial {
+    to_equatorial(low_precision_sun_longitude(d), 0.0, d / DAYS_PER_CENTURY)
+}
+
+priv fn hour_angle_of(d: f64, longitude: f64, right_ascension: f64) -> f64 {
+    let sidereal = turn(280.460_618_37 + 360.985_647_366_29 * d + longitude)
+    turn(sidereal - right_ascension)
+}
+
+/// The moon's height as seen from the ground, not from the middle of the earth.
+pub fn moon_altitude(latitude: f64, longitude: f64, at: weathrz.time.Utc) -> f64 {
+    moon_altitude_at(latitude, longitude, unix_secs(at))
+}
+
+priv fn moon_altitude_at(latitude: f64, longitude: f64, secs: f64) -> f64 {
+    let d = days_since_j2000(secs)
+    let t = d / DAYS_PER_CENTURY
+    let moon = moon_place(t)
+    let h = hour_angle_of(d, longitude, moon.right_ascension)
+    let sine = sin_deg(latitude) * sin_deg(moon.declination)
+        + cos_deg(latitude) * cos_deg(moon.declination) * cos_deg(h)
+    let geocentric = asin_deg(sine.clamp(-1.0, 1.0))
+    geocentric - moon_parallax(t) * cos_deg(geocentric)
+}
+
+/// The earliest known moment above the horizon, between one below it and one above.
+priv fn crossing(altitude: f64 -> f64, below: f64, above: f64) -> f64 {
+    let low = below
+    let high = above
+    for _ in 0..CROSSING_HALVINGS {
+        let middle = low + (high - low) / 2.0
+        if altitude(middle) > 0.0 { high = middle } else { low = middle }
+    }
+    high
+}
+
+/// `altitude` takes seconds from now. Nothing when it is below the horizon now, or never crosses.
+priv fn up_span(altitude: f64 -> f64) -> Option<UpSpan> {
+    let peak = altitude(0.0)
+    if peak <= 0.0 { return .None }
+    let ends: [Option<f64>; 2] = [.None, .None]
+    for i in 0..ends.len() {
+        let step = if i == 0 { -SCAN_STEP_SECS } else { SCAN_STEP_SECS }
+        let probe = 0.0
+        for _ in 0..MOON_SCAN_STEPS {
+            let next = probe + step
+            let height = altitude(next)
+            if height <= 0.0 {
+                ends[i] = .Some(crossing(altitude, next, probe))
+                break
+            }
+            peak = peak.max(height)
+            probe = next
+        }
+    }
+    .Some(UpSpan { rise: ends[0]?, set: ends[1]?, peak })
+}
+
+pub fn moon_sky(latitude: f64, longitude: f64, at: weathrz.time.Utc) -> MoonSky {
+    let secs = unix_secs(at)
+    let d = days_since_j2000(secs)
+    let moon = moon_place(d / DAYS_PER_CENTURY)
+    let sun = sun_place(d)
+    let h = hour_angle_of(d, longitude, moon.right_ascension)
+    let altitude = moon_altitude_at(latitude, longitude, secs)
+    let delta = sun.right_ascension - moon.right_ascension
+    let bright = atan2_deg(
+        cos_deg(sun.declination) * sin_deg(delta),
+        sin_deg(sun.declination) * cos_deg(moon.declination)
+            - cos_deg(sun.declination) * sin_deg(moon.declination) * cos_deg(delta),
+    )
+    let parallactic = atan2_deg(
+        sin_deg(h),
+        tan_deg(latitude) * cos_deg(moon.declination) - sin_deg(moon.declination) * cos_deg(h),
+    )
+    let progress: Option<f64> = .None
+    let peak = altitude
+    if up_span({ ahead => moon_altitude_at(latitude, longitude, secs + ahead) }) is .Some(span) {
+        let up_for = (span.set - span.rise).trunc().max(1.0)
+        progress = .Some(((-span.rise).trunc() / up_for).clamp(0.0, 1.0))
+        peak = span.peak
+    } else if altitude > 0.0 {
+        // It neither rises nor sets around now, so its place along the sky is all there is.
+        let signed = if h > 180.0 { h - 360.0 } else { h }
+        progress = .Some(((signed + 180.0) / 360.0).clamp(0.0, 1.0))
+        peak = (90.0 - (latitude - moon.declination).abs()).max(altitude)
+    }
+    MoonSky {
+        altitude_deg: altitude,
+        azimuth_deg: azimuth(latitude, moon.declination, h),
+        limb_deg: turn(bright - parallactic),
+        elongation_deg: moon_elongation_deg(at),
+        progress,
+        peak_deg: peak.max(1.0),
+    }
+}
+
+/// The first sunset within a day of `from`, if the sun sets at all.
+pub fn sunset_after(latitude: f64, longitude: f64, from: weathrz.time.Utc) -> Option<weathrz.time.Utc> {
+    horizon_after(latitude, longitude, from, false)
+}
+
+pub fn sunrise_after(latitude: f64, longitude: f64, from: weathrz.time.Utc) -> Option<weathrz.time.Utc> {
+    horizon_after(latitude, longitude, from, true)
+}
+
+/// Above the line where the sun counts as risen.
+priv fn sun_height(latitude: f64, longitude: f64, secs: f64) -> f64 {
+    sun_sky_at(latitude, longitude, secs).elevation_deg - (90.0 - SUNRISE_ZENITH_DEG)
+}
+
+priv fn horizon_after(latitude: f64, longitude: f64, from: weathrz.time.Utc, rising: bool) -> Option<weathrz.time.Utc> {
+    let probe = unix_secs(from)
+    let up = sun_height(latitude, longitude, probe) > 0.0
+    for _ in 0..DAY_SCAN_STEPS {
+        let later = probe + SCAN_STEP_SECS
+        let then_up = sun_height(latitude, longitude, later) > 0.0
+        if up != then_up && then_up == rising {
+            let (below, above) = if rising { (probe, later) } else { (later, probe) }
+            return .Some(moment(crossing({ at => sun_height(latitude, longitude, at) }, below, above)))
+        }
+        probe = later
+        up = then_up
+    }
+    .None
+}
+
+/// The moment of new moon `k`, or of the full moon after it, counting from January 2000.
+pub fn lunation(k: i64, phase: Phase) -> weathrz.time.Utc {
+    let k = k.to_f64() + (match phase { .New => 0.0, .Full => 0.5 })
+    let t = k / 1236.85
+    let t2 = t * t
+    let jde = 2_451_550.097_66 + SYNODIC_DAYS * k + 0.000_154_37 * t2 - 0.000_000_150 * t2 * t
+        + 0.000_000_000_73 * t2 * t2
+    let e = 1.0 - 0.002_516 * t - 0.000_007_4 * t2
+    let m = 2.5534 + 29.105_356_70 * k - 0.000_001_4 * t2 - 0.000_000_11 * t2 * t
+    let mp = 201.5643 + 385.816_935_28 * k + 0.010_758_2 * t2 + 0.000_012_38 * t2 * t
+        - 0.000_000_058 * t2 * t2
+    let f = 160.7108 + 390.670_502_84 * k - 0.001_611_8 * t2 - 0.000_002_27 * t2 * t
+        + 0.000_000_011 * t2 * t2
+    let omega = 124.7746 - 1.563_755_88 * k + 0.002_067_2 * t2 + 0.000_002_15 * t2 * t
+    let size: [f64; 7] = match phase {
+        .New => [-0.40720, 0.17241, 0.01608, 0.01039, 0.00739, -0.00514, 0.00208]
+        .Full => [-0.40614, 0.17302, 0.01614, 0.01043, 0.00734, -0.00515, 0.00209]
+    }
+    let periodic = size[0] * sin_deg(mp)
+        + size[1] * e * sin_deg(m)
+        + size[2] * sin_deg(2.0 * mp)
+        + size[3] * sin_deg(2.0 * f)
+        + size[4] * e * sin_deg(mp - m)
+        + size[5] * e * sin_deg(mp + m)
+        + size[6] * e * e * sin_deg(2.0 * m)
+        - 0.00111 * sin_deg(mp - 2.0 * f)
+        - 0.00057 * sin_deg(mp + 2.0 * f)
+        + 0.00056 * e * sin_deg(2.0 * mp + m)
+        - 0.00042 * sin_deg(3.0 * mp)
+        + 0.00042 * e * sin_deg(m + 2.0 * f)
+        + 0.00038 * e * sin_deg(m - 2.0 * f)
+        - 0.00024 * e * sin_deg(2.0 * mp - m)
+        - 0.00017 * sin_deg(omega)
+        - 0.00007 * sin_deg(mp + 2.0 * m)
+        + 0.00004 * sin_deg(2.0 * mp - 2.0 * f)
+        + 0.00004 * sin_deg(3.0 * m)
+        + 0.00003 * sin_deg(mp + m - 2.0 * f)
+        + 0.00003 * sin_deg(2.0 * mp + 2.0 * f)
+        - 0.00003 * sin_deg(mp + m + 2.0 * f)
+        + 0.00003 * sin_deg(mp - m + 2.0 * f)
+        - 0.00002 * sin_deg(mp - m - 2.0 * f)
+        - 0.00002 * sin_deg(3.0 * mp + m)
+        + 0.00002 * sin_deg(4.0 * mp)
+    let planets = 0.0
+    for (size, start, rate, bend) in PLANETS { planets += size * sin_deg(start + rate * k + bend * t2) }
+    let secs = (jde + periodic + planets - UNIX_EPOCH_JULIAN_DAY) * SECONDS_PER_DAY - DELTA_T_SECONDS
+    moment(secs.floor())
+}
+
+/// The number of the new moon nearest to `at`, give or take one.
+pub fn lunation_near(at: weathrz.time.Utc) -> i64 {
+    let years = days_since_j2000(unix_secs(at)) / 365.25
+    (years * 12.3685).round().to_i64()
+}
+
+priv fn sun_longitude_at(secs: f64) -> f64 {
+    turn(apparent_sun_longitude(days_since_j2000(secs) / DAYS_PER_CENTURY))
+}
+
+/// When the sun stands at `longitude` along its yearly path, within 20 days of `around`.
+pub fn sun_reaches(longitude: f64, around: weathrz.time.Utc) -> weathrz.time.Utc {
+    let low = unix_secs(around) - 20.0 * SECONDS_PER_DAY
+    let high = unix_secs(around) + 20.0 * SECONDS_PER_DAY
+    for _ in 0..40u64 {
+        let middle = low + (high - low) / 2.0
+        let ahead = turn(sun_longitude_at(middle) - longitude + 540.0) - 180.0
+        if ahead < 0.0 { low = middle } else { high = middle }
+    }
+    moment(low)
+}
+
+pub fn moon_sun_separation(at: weathrz.time.Utc) -> f64 {
+    let d = days_since_j2000(unix_secs(at))
+    let moon = moon_place(d / DAYS_PER_CENTURY)
+    let sun = sun_place(d)
+    let cosine = sin_deg(moon.declination) * sin_deg(sun.declination)
+        + cos_deg(moon.declination)
+            * cos_deg(sun.declination)
+            * cos_deg(moon.right_ascension - sun.right_ascension)
+    acos_deg(cosine.clamp(-1.0, 1.0))
+}

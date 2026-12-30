@@ -1,0 +1,8 @@
+namespace weathrz.http
+
+/// The same service with less patience: no request may take longer than `secs`.
+pub layer Http.Within(secs: u64): Http needs { Http } {
+    fn fetch(req: Request) -> Response fails { Error } {
+        Http.fetch(req.clone().with_timeouts(std.num.min(req.connect_secs, secs), std.num.min(req.timeout_secs, secs)))?
+    }
+}

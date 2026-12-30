@@ -1,0 +1,259 @@
+/// The status bar: one line of parts, cut to the width of the pane.
+namespace weathrz.hud
+
+pub const HUD_X: u16 = 2
+const ICON_TEMP: str = "\u{e350}"
+const ICON_WIND: str = "\u{e34b}"
+const ICON_PRECIP: str = "\u{e371}"
+const ICON_LOCATION: str = "\u{f041}"
+const ICON_HUMIDITY: str = "\u{e373}"
+const ICON_AQI: str = "\u{f0d43}"
+const ICON_RAIN_AHEAD: str = "\u{e37c}"
+const ICON_STORM_AHEAD: str = "\u{e31d}"
+const ICON_UV: str = "\u{f17fe}"
+const FEELS_APART_C: f64 = 2.0
+const UV_SHOWN: f64 = 3.0
+
+@derive(Eq)
+pub struct Greeting {
+    pub icon: u32
+    pub text: str
+    pub short: Option<str>
+}
+
+@derive(Copy, Eq)
+pub enum HudRole {
+    Greeting
+    Plain
+    Offline
+    Condition
+    Temp
+    Wind
+    Precip
+    Humidity
+    Aqi { band: weathrz.weather.AqiBand }
+    Outlook
+    Uv { tier: u64 }
+    Location
+    Hint
+    Separator
+}
+
+@derive(Eq)
+pub struct HudSegment {
+    pub role: HudRole
+    pub text: str
+    pub short: Option<str> = Option<str>.None
+}
+
+pub fn segment(role: HudRole, move text: str) -> HudSegment { HudSegment { role, text } }
+
+/// The bar's words for the holiday that is on; several take turns.
+pub fn greeting_of(active: weathrz.events.ActiveEvents) -> Option<Greeting> {
+    .Some(greeting_from(active.greeting()?))
+}
+
+/// A holiday's greeting as the bar shows it.
+pub fn greeting_from(holiday: weathrz.events.HolidayGreeting) -> Greeting {
+    Greeting {
+        icon: holiday.def.nerd_icon,
+        text: holiday.text.clone(),
+        short: weathrz.events.short_greeting(holiday.def, holiday.text),
+    }
+}
+
+priv fn separator(mode: weathrz.config.IconMode) -> HudSegment {
+    segment(.Separator, match mode { .Nerd => "   ", .Ascii => " | " })
+}
+
+/// The holiday greeting that leads the bar, or nothing.
+pub fn greeting_segments(greeting: Option<Greeting>, mode: weathrz.config.IconMode) -> Vec<HudSegment> {
+    let .Some(shown) = greeting else { return [] }
+    let icon = std.text.from_scalar(shown.icon)
+    match mode {
+        .Nerd => [
+            HudSegment {
+                role: .Greeting, text: "$icon ${shown.text}",
+                short: match shown.short { .Some(short) => .Some("$icon $short"), .None => .None },
+            },
+            separator(mode),
+        ]
+        .Ascii => [HudSegment {
+            role: .Greeting, text: "${shown.text} | ",
+            short: match shown.short { .Some(short) => .Some("$short | "), .None => .None },
+        }]
+    }
+}
+
+priv fn fits(bar: Vec<HudSegment>, width: u16) -> bool {
+    let used = HUD_X.to_u64()
+    for part in bar { used += weathrz.util.width(part.text) }
+    used <= width.to_u64()
+}
+
+/// Drops the part at `at` and the separator in front of it.
+priv fn drop_part(mut bar: Vec<HudSegment>, at: Option<u64>) {
+    let .Some(index) = at else { return }
+    let _ = bar.try_remove(index)
+    if index > 0 && bar[index - 1].role == .Separator { let _ = bar.try_remove(index - 1) }
+}
+
+priv fn leads_with_greeting(bar: Vec<HudSegment>) -> bool { !bar.is_empty() && bar[0].role == .Greeting }
+
+/// The bar cut to a pane this wide: the least needed parts go first.
+pub fn fit(segments: Vec<HudSegment>, width: u16, mode: weathrz.config.IconMode) -> Vec<HudSegment> {
+    let bar = segments.clone()
+    if fits(bar, width) { return bar }
+    drop_part(mut bar, bar.find_index { part => part.role == .Hint })
+    if !fits(bar, width) { drop_part(mut bar, bar.find_index { part => part.role is .Uv(_) }) }
+    if !fits(bar, width) && leads_with_greeting(bar) {
+        if bar[0].short is .Some(short) { bar[0] = segment(.Greeting, short.clone()) }
+    }
+    if mode == .Nerd && !fits(bar, width) && leads_with_greeting(bar) {
+        let icon = weathrz.util.char_at(bar[0].text, 0) ?? ' '
+        bar[0] = segment(.Greeting, std.text.from_scalar(icon))
+    }
+    let spare: [HudRole; 4] = [.Location, .Wind, .Precip, .Outlook]
+    for role in spare {
+        if fits(bar, width) { break }
+        drop_part(mut bar, bar.find_index { part => part.role == role })
+    }
+    if mode == .Ascii && !fits(bar, width) && leads_with_greeting(bar) { bar.drop_front(1) }
+    bar
+}
+
+/// The place of a UV index in the theme's `aqi` colours; nothing when it is too low to show.
+pub fn uv_tier(uv: f64) -> Option<u64> {
+    let level = uv.round()
+    if level < UV_SHOWN { return .None }
+    .Some(if level < 6.0 { 1 } else if level < 8.0 { 2 } else if level < 11.0 { 3 } else { 4 })
+}
+
+/// ` (feels 33°)`, when that is far enough from the real temperature to matter.
+priv fn feels_text(weather: weathrz.weather.WeatherData, units: weathrz.weather.WeatherUnits) -> str {
+    let feels = weather.feels_like ?? weather.temperature
+    if (feels - weather.temperature).abs() < FEELS_APART_C { return "" }
+    let (value, _) = weathrz.weather.format_temperature(feels, units.temperature)
+    " (${weathrz.text.FEELS} ${value.round().to_i64()}°)"
+}
+
+/// The rain part: how much falls now and until when, or what is on the way.
+priv fn rain_segment(
+    weather: weathrz.weather.WeatherData, amount: str, mode: weathrz.config.IconMode,
+) -> Option<HudSegment> {
+    let raining = weather.condition.is_raining() || weather.condition.is_snowing()
+    let shown = match weathrz.weather.outlook(weather.timestamp, raining, weather.outlook) {
+        .Some(.StaysDry) => return .None
+        .Some(.Rain { from, probability, storm }) => {
+            let start = match from { .Some(at) => "~${at.tod().hhmm()}", .None => weathrz.text.SOON }
+            let icon = if storm { ICON_STORM_AHEAD } else { ICON_RAIN_AHEAD }
+            let what = if storm { weathrz.text.STORMS } else { weathrz.text.RAIN }
+            let lead = match mode { .Nerd => "$icon $what", .Ascii => "${what[..1].upper()}${what[1..]}" }
+            return .Some(segment(.Outlook, "$lead $start · $probability%"))
+        }
+        .Some(.DryFrom(.Some(at))) => "$amount · ${weathrz.text.UNTIL} ~${at.tod().hhmm()}"
+        .Some(.DryFrom(.None)) => "$amount · ${weathrz.text.EASING}"
+        .Some(.StaysWet) | .None => amount.clone()
+    }
+    .Some(segment(.Precip, "${lead(mode, ICON_PRECIP, weathrz.text.PRECIP)}$shown"))
+}
+
+/// What a part starts with: its icon, or its name.
+priv fn lead(mode: weathrz.config.IconMode, icon: str, name: str) -> str {
+    match mode { .Nerd => "$icon ", .Ascii => "$name: " }
+}
+
+/// The bar for a reading, without the greeting.
+pub fn weather_segments(
+    weather: weathrz.weather.WeatherData,
+    units: weathrz.weather.WeatherUnits,
+    is_offline: bool,
+    location: Option<str>,
+    aqi: Option<u16>,
+    mode: weathrz.config.IconMode,
+) -> Vec<HudSegment> {
+    let (temp, temp_unit) = weathrz.weather.format_temperature(weather.temperature, units.temperature)
+    let (wind, wind_unit) = weathrz.weather.format_wind_speed(weather.wind_speed, units.wind_speed)
+    let (precip, precip_unit) = weathrz.weather.format_precipitation(weather.precipitation, units.precipitation)
+    let gap = match mode { .Nerd => " ", .Ascii => "" }
+    let parts: Vec<HudSegment> = []
+    if is_offline { parts.push(segment(.Offline, weathrz.text.OFFLINE.clone())) }
+    let icon = condition_icon(weather.condition, weather.sun.is_day)
+    let condition = weathrz.text.condition(weather.condition)
+    parts.push(segment(.Condition, "${lead(mode, icon, weathrz.text.WEATHER)}$condition"))
+    let feels = feels_text(weather, units)
+    let degrees = "${weathrz.util.fixed(temp, 1)}$temp_unit$feels"
+    parts.push(segment(.Temp, "${lead(mode, ICON_TEMP, weathrz.text.TEMP)}$degrees"))
+    let speed = "${weathrz.util.fixed(wind, 1)}$gap$wind_unit"
+    parts.push(segment(.Wind, "${lead(mode, ICON_WIND, weathrz.text.WIND)}$speed"))
+    let amount = "${weathrz.util.fixed(precip, 1)}$gap$precip_unit"
+    if rain_segment(weather, amount, mode) is .Some(rain) { parts.push(rain.clone()) }
+    if weather.humidity is .Some(humidity) {
+        let percent = humidity.round().to_i64()
+        parts.push(segment(.Humidity, "${lead(mode, ICON_HUMIDITY, weathrz.text.HUMIDITY)}$percent%"))
+    }
+    if weather.sun.is_day && weather.uv_index is .Some(uv) {
+        if uv_tier(uv) is .Some(tier) {
+            let name = match mode { .Nerd => "$ICON_UV ${weathrz.text.UV}", .Ascii => "${weathrz.text.UV}:" }
+            parts.push(segment(.Uv(tier), "$name ${uv.round().to_i64()}"))
+        }
+    }
+    if aqi is .Some(index) {
+        let band = weathrz.weather.AqiBand.from_aqi(index)
+        let verdict = match mode { .Nerd => aqi_face(band), .Ascii => band.label() }
+        parts.push(segment(.Aqi(band), "${lead(mode, ICON_AQI, weathrz.text.AQI)}$index $verdict"))
+    }
+    if location is .Some(place) {
+        parts.push(segment(.Location, "${lead(mode, ICON_LOCATION, weathrz.text.LOCATION)}$place"))
+    }
+    if mode == .Ascii { parts.push(segment(.Hint, weathrz.text.QUIT_HINT.clone())) }
+    let bar: Vec<HudSegment> = []
+    for part in parts {
+        if !bar.is_empty() { bar.push(separator(mode)) }
+        bar.push(part.clone())
+    }
+    bar
+}
+
+pub fn condition_icon(condition: weathrz.weather.WeatherCondition, is_day: bool) -> str {
+    match condition {
+        .Clear => if is_day { "\u{e30d}" } else { "\u{e32b}" }
+        .PartlyCloudy => if is_day { "\u{e302}" } else { "\u{e37e}" }
+        .Cloudy | .Overcast => "\u{e312}"
+        .Fog => "\u{e313}"
+        .Drizzle => "\u{e31b}"
+        .Rain => "\u{e318}"
+        .RainShowers => "\u{e319}"
+        .FreezingRain => "\u{e316}"
+        .Snow | .SnowGrains | .SnowShowers => "\u{e31a}"
+        .Thunderstorm => "\u{e31d}"
+        .ThunderstormHail => "\u{e314}"
+    }
+}
+
+pub fn aqi_face(band: weathrz.weather.AqiBand) -> str {
+    match band {
+        .Good => "\u{f0c71}"
+        .Moderate => "\u{f0c74}"
+        .Sensitive => "\u{f0f4c}"
+        .Unhealthy => "\u{f1586}"
+        .VeryUnhealthy => "\u{f157c}"
+        .Hazardous => "\u{f068c}"
+    }
+}
+
+pub fn role_color(role: HudRole, colors: weathrz.theme.ElementColors) -> weathrz.render.Color {
+    match role {
+        .Greeting => colors.hud_greeting
+        .Plain => colors.hud
+        .Offline => colors.hud_offline
+        .Condition => colors.hud_condition
+        .Temp => colors.hud_temp
+        .Wind => colors.hud_wind
+        .Precip | .Outlook => colors.hud_precip
+        .Humidity => colors.hud_humidity
+        .Aqi(band) => colors.aqi[band.tier()]
+        .Uv(tier) => colors.aqi[tier]
+        .Location | .Hint | .Separator => colors.hud_location
+    }
+}

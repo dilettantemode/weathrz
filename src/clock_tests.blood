@@ -1,0 +1,93 @@
+namespace weathrz.clock
+
+const MARCH_CHANGE: i64 = 1_774_746_000
+
+/// An hour ahead of UTC, two from 29 March 2026 at 01:00 UTC.
+priv fn spring_forward() -> Zone {
+    Zone { changes: [ZoneChange { at: 0, offset_secs: 3600 }, ZoneChange { at: MARCH_CHANGE, offset_secs: 7200 }] }
+}
+
+priv fn october_morning() -> weathrz.time.Civil { weathrz.time.Civil.of(2026, 10, 13, 9, 27).plus(5000) }
+
+test "a date with a time is read as it stands" {
+    let now = october_morning()
+    assert parse_date_arg("2026-10-31T21:00", now) == .Ok(weathrz.time.Civil.of(2026, 10, 31, 21, 0))
+    assert parse_date_arg(" 2026-10-31T17:55 ", now) == .Ok(weathrz.time.Civil.of(2026, 10, 31, 17, 55))
+}
+
+test "a date alone keeps the time of day" {
+    let expected = weathrz.time.Civil.of(2026, 10, 31, 9, 27).plus(5000)
+    assert parse_date_arg("2026-10-31", october_morning()) == .Ok(expected)
+}
+
+test "other shapes are refused with the ones that work" {
+    for bad in ["2026-13-01", "2026-02-30", "31-10-2026", "2026-10-31 21:00", "2026-10-31T21:00:30", "tomorrow", ""] {
+        match parse_date_arg(bad, october_morning()) {
+            .Ok(_) => assert false
+            .Err(message) => {
+                assert message.contains("use YYYY-MM-DD or YYYY-MM-DDTHH:MM")
+                assert message.contains("'$bad'")
+            }
+        }
+    }
+}
+
+test "a preview clock runs forward from its start" {
+    provide { std.sys.Clock.Test } {
+        let start = weathrz.time.Civil.of(2026, 10, 31, 17, 59).plus(58_000)
+        let clock = Clock.fake(start, 0)
+        assert clock.is_fake()
+        assert clock.now() == start
+        std.sys.Clock.Test.advance(std.time.millis(20))
+        assert clock.now().since(start) == 20
+    }
+}
+
+test "a preview inside a daylight saving gap keeps the zone offset" {
+    let zone = spring_forward()
+    assert zone.offset_at(weathrz.time.Civil.of(2026, 3, 29, 1, 30)) == 3600
+    assert zone.offset_at(weathrz.time.Civil.of(2026, 3, 29, 2, 30)) == 7200
+    assert zone.offset_at(weathrz.time.Civil.of(2026, 3, 29, 12, 0)) == 7200
+}
+
+test "an hour that happens twice counts as the first time" {
+    let autumn = Zone { changes: [ZoneChange { at: 0, offset_secs: 7200 }, ZoneChange { at: 1_792_890_000, offset_secs: 3600 }] }
+    assert autumn.offset_at(weathrz.time.Civil.of(2026, 10, 25, 2, 30)) == 7200
+    assert autumn.offset_at(weathrz.time.Civil.of(2026, 10, 25, 3, 0)) == 3600
+}
+
+/// A system whose zone is `spring_forward`.
+layer std.sys.Clock.SpringForward: std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 1_780_000_000_000_000_000 } }
+    fn zone_offset(t: std.time.Timestamp) -> i64 fails { std.sys.IoError } {
+        if t.ns < MARCH_CHANGE * 1_000_000_000 { 3600 } else { 7200 }
+    }
+    fn sleep(_d: std.time.Duration) {}
+}
+
+test "the zone is read from the system to the second" {
+    provide { std.sys.Clock.SpringForward } {
+        let zone = Zone.read(weathrz.time.Utc.now())
+        assert zone.changes.len() == 2
+        assert zone.changes[1] == ZoneChange { at: MARCH_CHANGE, offset_secs: 7200 }
+        assert Clock.Real.now().since(weathrz.time.Civil { ms: weathrz.time.Utc.now().ms }) == 2 * weathrz.time.HOUR
+    }
+}
+
+test "a preview clock knows its UTC time" {
+    provide { std.sys.Clock.Fixed } {
+        let clock = Clock.fake(weathrz.time.Civil.of(2026, 10, 19, 17, 0), 7 * 3600)
+        assert "${clock.now_utc()}" == "2026-10-19T10:00:00Z"
+    }
+}
+
+test "the real clock reads the system's" {
+    provide { std.sys.Clock.Live } {
+        assert !Clock.Real.is_fake()
+        assert Clock.Real.now_utc().since(weathrz.time.Utc.now()).abs() < 2 * weathrz.time.SECOND
+        let before = std.time.local(std.sys.Clock.wall())?
+        let now = Clock.Real.now()
+        assert now.since(weathrz.time.Civil.at(before.date, before.time.hour.to_u32(), before.time.minute.to_u32(), before.time.second.to_u32())) >= 0
+    }
+}

@@ -1,0 +1,457 @@
+/// Clouds that drift with the wind, from a few on a clear day to a closed deck over the rain.
+namespace weathrz.animation
+
+const CLOUD_ART: [str; 5] = [
+    weathrz.assets.CLOUD_0, weathrz.assets.CLOUD_1, weathrz.assets.CLOUD_2, weathrz.assets.CLOUD_3, weathrz.assets.CLOUD_4,
+]
+/// Free columns between two clouds, and free rows between two on top of each other.
+const CLOUD_GAP: f32 = 2.0
+const STACK_GAP: f32 = 1.0
+const NEIGHBOUR_ROWS: f32 = 2.0
+const NEIGHBOUR_TRIES: u64 = 6
+const TOP_UP_TRIES: u64 = 4
+const NEAR_CLOUD_SHARE: f64 = 0.5
+
+/// A deck fills this share of the sky's rows and at least this share of its columns.
+const DECK_ROWS_SHARE: f32 = 0.3
+const DECK_COVER: f32 = 0.8
+const DECK_STEP: f32 = 3.0
+const DECK_GAP: u64 = 8
+const DECK_TRIES: u64 = 400
+
+const CLOUD_FILL: f32 = 0.18
+/// A sky darker than this takes grey clouds.
+const NIGHT_SKY_LEVEL: f32 = 40.0
+const CLOUD_INK: weathrz.render.Rgb = weathrz.render.Rgb { r: 230, g: 236, b: 248 }
+const CLOUD_GREY: weathrz.render.Rgb = weathrz.render.Rgb { r: 120, g: 124, b: 140 }
+/// How much of the sun or moon shines through a deck, and through any other cloud.
+const DECK_GLOW: f32 = 0.35
+const THIN_CLOUD_GLOW: f32 = 0.6
+
+const CALM_DRIFT: f32 = 0.01
+const DRIFT_PER_KMH: f32 = 0.005
+const CROSSWIND: f32 = 0.2
+
+/// How many columns a frame clouds move in this wind; below 0 they go left.
+pub fn cloud_drift(speed_kmh: f32, direction_deg: f32) -> f32 {
+    let share = rightward(direction_deg)
+    if share.abs() < CROSSWIND { return CALM_DRIFT }
+    let drift = speed_kmh * DRIFT_PER_KMH * share
+    if drift.abs() >= CALM_DRIFT { drift } else if share < 0.0 { -CALM_DRIFT } else { CALM_DRIFT }
+}
+
+@derive(Copy, Eq, Show)
+enum Cover { Clear, Partly, Cloudy, Deck }
+
+priv fn cover_of(condition: Option<weathrz.weather.WeatherCondition>, veiled: bool) -> Cover {
+    if veiled { return .Deck }
+    match condition {
+        .Some(.Clear) => .Clear
+        .Some(.Cloudy) => .Cloudy
+        _ => .Partly
+    }
+}
+
+priv fn columns_per_cloud(cover: Cover) -> u16 { match cover { .Clear => 30, .Partly => 20, .Cloudy => 14, .Deck => 6 } }
+
+priv fn cloud_chance(cover: Cover) -> f32 {
+    match cover { .Clear => 0.002, .Partly => 0.005, .Cloudy => 0.01, .Deck => 0.03 }
+}
+
+/// What a cloud does with one cell.
+@derive(Copy)
+enum CloudCell {
+    Outside
+    Inside
+    /// A stroke with cloud behind it.
+    Body { ch: u32 }
+    /// A stroke that ends the cloud, with sky behind it.
+    Edge { ch: u32 }
+}
+
+struct CloudRow {
+    cells: Vec<CloudCell>
+    /// The columns of the first and the last stroke.
+    first: i32
+    last: i32
+}
+
+struct CloudShape { rows: Vec<CloudRow>, width: f32 }
+
+priv fn cloud_shape(art: [str]) -> CloudShape {
+    let solid = solid_cells(art)
+    let rows: Vec<CloudRow> = []
+    for i in 0..art.len() {
+        let strokes = weathrz.util.chars(art[i])
+        let row = CloudRow { cells: Vec.with_capacity(solid[i].len()), first: std.i32.MAX, last: 0 }
+        for x in 0..solid[i].len() {
+            let ch: u32 = if x < strokes.len() { strokes[x] } else { ' ' }
+            if ch != ' ' {
+                row.first = std.num.min(row.first, x.to_i32())
+                row.last = x.to_i32()
+            }
+            row.cells.push(if !solid[i][x] {
+                .Outside
+            } else if ch == ' ' {
+                .Inside
+            } else if i + 1 < art.len() && bare_edge(art, i, x, ch) {
+                .Edge(ch)
+            } else {
+                .Body(ch)
+            })
+        }
+        rows.push(move row)
+    }
+    CloudShape { width: rows[0].cells.len().to_f32(), rows }
+}
+
+/// Every shape followed by its mirror image.
+priv fn cloud_shapes() -> Vec<CloudShape> {
+    let out: Vec<CloudShape> = []
+    for art in CLOUD_ART {
+        let rows = art.lines()
+        out.push(cloud_shape(rows))
+        out.push(cloud_shape(mirrored(rows)))
+    }
+    out
+}
+
+priv fn mirrored(art: [str]) -> Vec<str> {
+    let wide: u64 = 0
+    for row in art { wide = std.num.max(wide, weathrz.util.width(row)) }
+    let out: Vec<str> = []
+    for row in art {
+        let strokes = weathrz.util.chars(row)
+        strokes.append_move(Vec.filled(wide - strokes.len(), ' '))
+        strokes.reverse()
+        for ch in mut strokes { ch = match ch { '(' => ')', ')' => '(', '/' => '\\', '\\' => '/', _ => ch } }
+        out.push(weathrz.util.text(strokes).trim_end())
+    }
+    out
+}
+
+/// The row a deck stays above.
+pub fn deck_floor(height: u16) -> u16 {
+    let sky = weathrz.util.less16(weathrz.scene.ground_y(height), SKY_TOP)
+    SKY_TOP + (sky.to_f32() * DECK_ROWS_SHARE).to_u16()
+}
+
+@derive(Copy)
+struct Cloud {
+    x: f32
+    y: f32
+    /// Which of the shapes it has.
+    kind: u64
+    /// Near clouds pass in front of a plane, far ones behind it.
+    near: bool
+    color: weathrz.render.Color
+}
+
+pub struct Clouds {
+    priv clouds: Vec<Cloud>
+    priv shapes: Vec<CloudShape>
+    priv size: Size
+    priv drift: f32
+    priv cover: Option<Cover>
+}
+
+pub fn Clouds.new(width: u16, height: u16) -> Clouds {
+    Clouds { clouds: [], shapes: cloud_shapes(), size: Size { width, height }, drift: CALM_DRIFT, cover: .None }
+}
+
+priv fn cloud_width(s: Clouds, cloud: Cloud) -> f32 { s.shapes[cloud.kind].width }
+
+priv fn cloud_centre(s: Clouds, cloud: Cloud) -> f32 { cloud.x + cloud_width(s, cloud) / 2.0 }
+
+priv fn most_clouds(s: Clouds, cover: Cover) -> u64 { std.num.max(s.size.width / columns_per_cloud(cover), 1).to_u64() }
+
+/// The kinds that no cloud has yet, taking a shape and its mirror image as one when `strict`.
+priv fn unseen_kinds(s: Clouds, strict: bool) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for kind in 0..s.shapes.len() {
+        let seen = s.clouds.any { c => c.kind == kind || (strict && c.kind / 2 == kind / 2) }
+        if !seen { out.push(kind) }
+    }
+    out
+}
+
+/// A cloud at the top left, of a kind not yet in the sky when `fresh` and there is one.
+priv fn new_cloud(s: Clouds, color: weathrz.render.Color, fresh: bool, mut rng: weathrz.rng.Rng) -> Cloud {
+    let pool: Vec<u64> = if fresh { unseen_kinds(s, true) } else { [] }
+    if fresh && pool.is_empty() { pool = unseen_kinds(s, false) }
+    let kind = if pool.is_empty() { rng.pick(0, s.shapes.len() - 1) } else { pool[rng.pick(0, pool.len() - 1)] }
+    Cloud { x: 0.0, y: SKY_TOP.to_f32(), kind, near: rng.chance(NEAR_CLOUD_SHARE), color }
+}
+
+/// A random row for a cloud under this cover.
+priv fn cloud_row(s: Clouds, cloud: Cloud, cover: Cover, mut rng: weathrz.rng.Rng) -> f32 {
+    let floor = if cover is .Deck {
+        deck_floor(s.size.height)
+    } else {
+        weathrz.util.less16(weathrz.scene.ground_y(s.size.height), weathrz.scene.TALLEST_TREE_ROWS + 2)
+    }
+    let lowest = weathrz.util.less16(floor, s.shapes[cloud.kind].rows.len().to_u16())
+    rng.pick_u16(SKY_TOP, std.num.max(lowest, SKY_TOP)).to_f32()
+}
+
+/// Picks a row that differs from the nearest cloud's, if a few tries find one.
+priv fn settle_cloud(s: Clouds, mut cloud: Cloud, cover: Cover, mut rng: weathrz.rng.Rng) {
+    let centre = cloud_centre(s, cloud)
+    let nearest = std.f32.INFINITY
+    let neighbour: Option<f32> = .None
+    for other in s.clouds {
+        let away = (cloud_centre(s, other) - centre).abs()
+        if away < nearest {
+            nearest = away
+            neighbour = .Some(other.y)
+        }
+    }
+    for _ in 0..NEIGHBOUR_TRIES {
+        cloud.y = cloud_row(s, cloud, cover, mut rng)
+        let .Some(row) = neighbour else { return }
+        if (row - cloud.y).abs() >= NEIGHBOUR_ROWS { return }
+    }
+}
+
+/// Fills the widest gaps until the cover has its clouds.
+priv fn top_up_clouds(mut s: Clouds, cover: Cover, color: weathrz.render.Color, mut rng: weathrz.rng.Rng) {
+    let misses: u64 = 0
+    while s.clouds.len() < most_clouds(s, cover) && misses < TOP_UP_TRIES {
+        let cloud = new_cloud(s, color, true, mut rng)
+        let (left, gap) = widest_opening(s)
+        let room = gap - cloud_width(s, cloud) - 2.0 * CLOUD_GAP
+        if room < 0.0 {
+            misses += 1
+            continue
+        }
+        cloud.x = left + CLOUD_GAP + rng.unit() * room
+        settle_cloud(s, mut cloud, cover, mut rng)
+        s.clouds.push(cloud)
+    }
+}
+
+/// Where the widest stretch without a cloud starts, and how wide it is.
+priv fn widest_opening(s: Clouds) -> (f32, f32) {
+    let spans: Vec<(f32, f32)> = s.clouds.map { c => (c.x, c.x + cloud_width(s, c)) }
+    spans.sort_by { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } }
+    spans.push((s.size.width.to_f32(), s.size.width.to_f32()))
+    let left: f32 = 0.0
+    let widest: (f32, f32) = (0.0, 0.0)
+    for (start, end) in spans {
+        if start - left > widest.1 { widest = (left, start - left) }
+        left = left.max(end)
+    }
+    widest
+}
+
+/// Lays a row of clouds side by side, then plugs the gaps until the deck is closed.
+priv fn pack_deck(mut s: Clouds, color: weathrz.render.Color, mut rng: weathrz.rng.Rng) {
+    let width = s.size.width.to_f32()
+    let x = -rng.span(0.0, DECK_STEP)
+    while x < width {
+        let cloud = new_cloud(s, color, true, mut rng)
+        cloud.x = x
+        cloud.y = cloud_row(s, cloud, .Deck, mut rng)
+        x += cloud_width(s, cloud) + CLOUD_GAP + rng.span(0.0, DECK_STEP)
+        if !is_crowded(s, cloud) { s.clouds.push(cloud) }
+    }
+    for attempt in 0..DECK_TRIES {
+        let covered = covered_columns(s)
+        if s.clouds.len() >= most_clouds(s, .Deck) || is_closed(covered) { return }
+        let cloud = new_cloud(s, color, attempt % 2 == 0, mut rng)
+        let wide = cloud_width(s, cloud)
+        let (start, length) = widest_gap(covered)
+        let slack = length.to_f32() - wide - 2.0 * CLOUD_GAP
+        let shift = if slack >= 0.0 { rng.unit() * slack - slack / 2.0 } else { rng.span(-4.0, 4.0) }
+        let centre = start.to_f32() + length.to_f32() / 2.0 + shift
+        cloud.x = (centre - wide / 2.0).clamp(0.0, (width - wide).max(0.0))
+        cloud.y = cloud_row(s, cloud, .Deck, mut rng)
+        if !is_crowded(s, cloud) { s.clouds.push(cloud) }
+    }
+}
+
+priv fn covered_columns(s: Clouds) -> Vec<bool> {
+    let width = s.size.width.to_u64()
+    let covered = Vec.filled(width, false)
+    for cloud in s.clouds {
+        let end = std.num.min((cloud.x + cloud_width(s, cloud)).to_u64(), width)
+        for x in cloud.x.to_u64()..end { covered[x] = true }
+    }
+    covered
+}
+
+/// Where the longest run of open columns starts, and how long it is.
+priv fn widest_gap(covered: [bool]) -> (u64, u64) {
+    let widest: (u64, u64) = (0, 0)
+    let start: u64 = 0
+    for x in 0..=covered.len() {
+        if x < covered.len() && !covered[x] { continue }
+        if x - start > widest.1 { widest = (start, x - start) }
+        start = x + 1
+    }
+    widest
+}
+
+priv fn is_closed(covered: [bool]) -> bool {
+    let shown: u64 = 0
+    for column in covered { if column { shown += 1 } }
+    shown.to_f32() >= DECK_COVER * covered.len().to_f32() && widest_gap(covered).1 <= DECK_GAP
+}
+
+/// Whether the cloud overlaps or nearly touches another one.
+priv fn is_crowded(s: Clouds, cloud: Cloud) -> bool {
+    let right = cloud.x + cloud_width(s, cloud) + CLOUD_GAP
+    let bottom = cloud.y + s.shapes[cloud.kind].rows.len().to_f32() + STACK_GAP
+    for other in s.clouds {
+        let shares_rows = cloud.y < other.y + s.shapes[other.kind].rows.len().to_f32() + STACK_GAP && other.y < bottom
+        if shares_rows && cloud.x < other.x + cloud_width(s, other) + CLOUD_GAP && other.x < right { return true }
+    }
+    false
+}
+
+/// Now and then a new cloud comes in from the side the wind blows from.
+priv fn blow_in(mut s: Clouds, cover: Cover, color: weathrz.render.Color, mut rng: weathrz.rng.Rng) {
+    if s.clouds.len() >= most_clouds(s, cover) || rng.unit() >= cloud_chance(cover) { return }
+    let width = s.size.width.to_f32()
+    let cloud = new_cloud(s, color, true, mut rng)
+    let wide = cloud_width(s, cloud)
+    let from_left = s.drift >= 0.0
+    cloud.x = if from_left { -wide } else { width }
+    settle_cloud(s, mut cloud, cover, mut rng)
+    let gap = (width / 8.0).max(wide + CLOUD_GAP)
+    let too_close = if cover is .Deck {
+        is_crowded(s, cloud)
+    } else if from_left {
+        s.clouds.any { c => c.x < gap }
+    } else {
+        s.clouds.any { c => c.x > width - gap }
+    }
+    if !too_close { s.clouds.push(cloud) }
+}
+
+/// How a painted sky colours a cloud in front of it.
+@derive(Copy)
+struct CloudLight { fill: f32, toward: weathrz.render.Color, outline: weathrz.render.Color }
+
+priv fn cloud_light(sky: weathrz.render.Color, deck: bool) -> CloudLight {
+    let .Rgb { r, g, b } = sky else { return CloudLight { fill: CLOUD_FILL, toward: sky, outline: sky } }
+    let dark = 0.3 * r.to_f32() + 0.59 * g.to_f32() + 0.11 * b.to_f32() < NIGHT_SKY_LEVEL
+    let (fill, shade, ink): (f32, weathrz.render.Rgb, f32) = if deck {
+        (0.08, CLOUD_GREY, 0.35)
+    } else if dark {
+        (0.08, CLOUD_GREY, 0.55)
+    } else {
+        (0.07, CLOUD_INK, 0.62)
+    }
+    CloudLight {
+        fill,
+        toward: .Rgb { r: shade.r, g: shade.g, b: shade.b },
+        outline: weathrz.render.mix(weathrz.render.Rgb { r, g, b }, CLOUD_INK, ink),
+    }
+}
+
+/// The colour a cloud gets when it appears; the frame after, only a clear day keeps its own.
+priv fn cloud_tint(
+    condition: Option<weathrz.weather.WeatherCondition>, colors: [weathrz.render.Color; 3],
+) -> weathrz.render.Color {
+    match condition {
+        .Some(.Clear) => colors[0]
+        .Some(.PartlyCloudy) => colors[1]
+        _ => colors[2]
+    }
+}
+
+priv fn draw_cloud(mut r: weathrz.render.Renderer, cloud: Cloud, shape: CloudShape, deck: bool) {
+    let (width, _) = r.size()
+    let left = cloud.x.to_i32()
+    let y = cloud.y.to_u16()
+    for i in 0..shape.rows.len() {
+        let row = shape.rows[i]
+        let light = match r.sky_row(y) {
+            .Some(sky) => cloud_light(sky, deck)
+            .None => CloudLight { fill: CLOUD_FILL, toward: cloud.color, outline: cloud.color }
+        }
+        let column = left
+        for cell in row.cells {
+            if column >= 0 && column < width.to_i32() { draw_cloud_cell(mut r, column.to_u16(), y, cell, cloud.near, light, deck) }
+            column += 1
+        }
+        let (first, last) = (left + row.first - 1, left + row.last + 1)
+        keep_clear(mut r, first, y)
+        keep_clear(mut r, last, y)
+        if !deck && i == 0 {
+            for x in first..=last { keep_clear(mut r, x, y - 1) }
+        } else if !deck && i + 1 == shape.rows.len() {
+            for x in first..=last { keep_clear(mut r, x, y + 1) }
+        }
+        y += 1
+    }
+}
+
+priv fn draw_cloud_cell(
+    mut r: weathrz.render.Renderer, x: u16, y: u16, cell: CloudCell, near: bool, light: CloudLight, deck: bool,
+) {
+    if cell is .Outside || (!near && r.is_protected(x, y)) { return }
+    let disc = r.disc_under(x, y)
+    match cell {
+        .Outside => return
+        .Inside => r.clear_to_sky(x, y)
+        .Body(ch) => r.render_char(x, y, ch, light.outline)
+        .Edge(ch) => r.render_char_over_disc(x, y, ch, light.outline)
+    }
+    if !(cell is .Edge(_)) { r.tint(x, y, light.toward, light.fill) }
+    if disc is .Some(shine) { r.lit_from_behind(x, y, shine, if deck { DECK_GLOW } else { THIN_CLOUD_GLOW }) }
+}
+
+priv fn keep_clear(mut r: weathrz.render.Renderer, x: i32, y: u16) { if x >= 0 { r.clear_beside(x.to_u16(), y) } }
+
+pub impl System for Clouds {
+    fn id(s: Self) -> str { "clouds" }
+
+    fn layer(s: Self) -> RenderLayer { .Background }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool {
+        let sky = ctx.conditions
+        sky.is_cloudy || condition_now(ctx) == .Some(.Clear) || (sky.veils_the_sky() && !sky.is_foggy)
+    }
+
+    fn on_wind(mut s: Self, wind: Wind) { s.drift = cloud_drift(wind.speed_kmh, wind.direction_deg) }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {
+        let condition = condition_now(ctx)
+        let settled = ctx.colors.clouds[if condition == .Some(.Clear) { 0 } else { 2 }]
+        for cloud in mut s.clouds { cloud.color = settled }
+
+        s.size = ctx.size
+        let color = cloud_tint(condition, ctx.colors.clouds)
+        let cover = cover_of(condition, ctx.conditions.veils_the_sky())
+        if s.cover != .Some(cover) {
+            s.cover = .Some(cover)
+            if cover is .Deck { pack_deck(mut s, color, mut rng) } else { top_up_clouds(mut s, cover, color, mut rng) }
+        }
+        move_clouds(mut s)
+        blow_in(mut s, cover, color, mut rng)
+    }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        for cloud in s.clouds { draw_cloud(mut r, cloud, s.shapes[cloud.kind], s.cover is .Some(.Deck)) }
+    }
+}
+
+priv fn condition_now(ctx: FrameContext) -> Option<weathrz.weather.WeatherCondition> {
+    match ctx.state.current_weather { .Some(weather) => .Some(weather.condition), .None => .None }
+}
+
+/// Moves every cloud and drops those that left on the far side.
+priv fn move_clouds(mut s: Clouds) {
+    let kept: u64 = 0
+    for i in 0..s.clouds.len() {
+        let cloud = s.clouds[i]
+        cloud.x += s.drift
+        let stays = if s.drift >= 0.0 { cloud.x < s.size.width.to_f32() } else { cloud.x + cloud_width(s, cloud) > 0.0 }
+        if !stays { continue }
+        s.clouds[kept] = cloud
+        kept += 1
+    }
+    s.clouds.truncate(kept)
+}

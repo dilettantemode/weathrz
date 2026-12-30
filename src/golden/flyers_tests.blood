@@ -1,0 +1,63 @@
+namespace weathrz.golden.flyers
+
+/// The scenes of these names that changed. They are spread over many tests because each one is long.
+priv fn flights_changed(scenes: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for scene in scenes { out.append_move(weathrz.golden.changed("airplanes $scene") { s, _ => flyers(s) }) }
+    out
+}
+
+test "each aircraft flies as recorded by day" {
+    assert flights_changed(weathrz.animation.aircraft_ids().map { id => "${id}_day" }) == []
+}
+
+test "each aircraft flies as recorded at night" {
+    assert flights_changed(weathrz.animation.aircraft_ids().map { id => "${id}_night" }) == []
+}
+
+test "each character flies as recorded by day" {
+    assert flights_changed(weathrz.animation.character_ids().map { id => "${id}_day" }) == []
+}
+
+test "each character flies as recorded at night" {
+    assert flights_changed(weathrz.animation.character_ids().map { id => "${id}_night" }) == []
+}
+
+test "the witch and the sleigh fly as recorded" {
+    assert flights_changed(["witch_day", "witch_night", "sleigh_day", "sleigh_night"]) == []
+    assert flights_changed(["halloween", "halloween_banner", "christmas_eve"]) == []
+}
+
+test "a long day of flights is as recorded" { assert flights_changed(["mix_day"]) == [] }
+
+test "a long calm day of flights is as recorded" { assert flights_changed(["mix_day_calm"]) == [] }
+
+test "a long night of flights is as recorded" { assert flights_changed(["mix_night"]) == [] }
+
+test "a long moonlit night of flights is as recorded" { assert flights_changed(["mix_night_moon"]) == [] }
+
+test "flights without a moon are as recorded" { assert flights_changed(["mix_new_moon", "moon_hidden"]) == [] }
+
+test "the user's choice of flights is as recorded" { assert flights_changed(["chosen", "calm_default", "busy"]) == [] }
+
+test "flights in every setting are as recorded" {
+    let scenes: Vec<str> = ["small", "rain_midflight", "hidden_city", "city_banner", "nyepi", "wind_right"]
+    assert flights_changed(scenes) == []
+}
+
+test "the kite flies as recorded" {
+    assert weathrz.golden.changed("kite") { s, _ => kite(s) } == []
+}
+
+test "fireworks go off as recorded" {
+    assert weathrz.golden.changed("fireworks") { _, _ => weathrz.animation.Fireworks.new() } == []
+}
+
+test "Halloween looks as recorded" {
+    assert weathrz.golden.changed("halloween_bats") { _, _ => weathrz.animation.Bats.new() } == []
+    assert weathrz.golden.changed("halloween_pumpkins") { _, _ => weathrz.animation.Pumpkins.new() } == []
+}
+
+test "the Christmas lights twinkle as recorded" {
+    assert weathrz.golden.changed("christmas_lights") { _, _ => weathrz.animation.ChristmasLights.new() } == []
+}

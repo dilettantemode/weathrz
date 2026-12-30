@@ -1,0 +1,32 @@
+/// The house, its yard and the ground against the recordings.
+namespace weathrz.golden.yard
+
+const ORNAMENT_FRAMES: u64 = 15
+
+priv fn replay(s: weathrz.golden.Setup) -> Vec<str> {
+    let pane = s.size()
+    let (hide, _) = weathrz.hide.HideSet.parse((s.get("hidden") ?? "").split(","))
+    let world = weathrz.scene.World.new(pane.width, pane.height, hide.decorations)
+    let setting = weathrz.scene.parse_trees(s.get("trees") ?? "auto").ok() ?? .Auto
+    let latitude = s.real("lat", 0.0)
+    let (main, second) = weathrz.scene.trees_for(setting, latitude, s.on("freezing"))
+    let wind_kmh = s.real("wind", 0.0).to_f32()
+    let seed = weathrz.scene.seed_for(latitude, s.real("lon", 0.0))
+    weathrz.golden.play_world(s, world.layout().ground_y) { frame, colors, mut r => {
+        let garden = weathrz.scene.Garden {
+            main, second, sway: weathrz.scene.sway(wind_kmh, frame),
+            ornaments: if s.on("ornaments") { .Some(frame / ORNAMENT_FRAMES) } else { .None },
+            yard: weathrz.scene.Yard {
+                wind_kmh, toward_east: s.real("toward_east", 0.0).to_f32(), frame,
+                wet: s.on("wet"), road: s.on("road"), seed,
+            },
+        }
+        world.render(mut r, weathrz.scene.SceneContext { colors, garden, glow_windows: s.on("glow") })
+    } }
+}
+
+pub fn main() {
+    provide { std.sys.Host } {
+        let _ = weathrz.golden.check_by("world") { s => replay(s) }
+    }
+}

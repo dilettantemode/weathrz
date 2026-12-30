@@ -1,0 +1,87 @@
+/// Sun and moon times from the US Naval Observatory's Astronomical Applications Department,
+/// for a service that has none of its own.
+namespace weathrz.weather
+
+const NAVAL_URL: str = "https://aa.usno.navy.mil/api/rstt/oneday"
+const SUN_EVENTS: [str; 5] = ["Begin Civil Twilight", "Rise", "Upper Transit", "Set", "End Civil Twilight"]
+
+@derive(std.Json)
+priv struct SunEvent {
+    phen: str
+    time: str
+}
+
+priv fn moon_phase_named(name: str) -> f64 {
+    match name {
+        "Waxing Crescent" => 0.15
+        "First Quarter" => 0.25
+        "Waxing Gibbous" => 0.35
+        "Full Moon" => 0.5
+        "Waning Gibbous" => 0.65
+        "Last Quarter" => 0.75
+        "Waning Crescent" => 0.85
+        _ => 0.0
+    }
+}
+
+priv fn naval_url(location: WeatherLocation, now: weathrz.time.Civil, offset_secs: i64) -> str {
+    let place = "${weathrz.util.plain(location.latitude)},${weathrz.util.plain(location.longitude)}"
+    "$NAVAL_URL?date=${std.time.format_date(now.date())}&coords=$place&tz=${offset_secs / 3600}&dst=true"
+}
+
+/// The clock time of a sun event; nothing when the day has no such event.
+priv fn sun_time(events: [SunEvent], name: str) -> Option<weathrz.time.Tod> fails { weathrz.error.DataError } {
+    for event in events {
+        if event.phen != name { continue }
+        // The service marks standard time and daylight time after the digits.
+        let digits = event.time.replace("  ST", "").replace("  DT", "")
+        let .Some(tod) = weathrz.time.Tod.parse(digits) else {
+            fail .Unreadable("input contains invalid characters")
+        }
+        return .Some(tod)
+    }
+    .None
+}
+
+/// Reads a one-day reply: the sun's times, and the moon's phase from 0 to 1.
+priv fn read_sun_and_moon(reply: std.json.Value, now: weathrz.time.Civil) -> (CelestialEvents, f64)
+    fails { weathrz.error.DataError }
+{
+    let .Some(data) = naval_data(reply) else { fail .Bad("No moon phases") }
+    let .Some(.Str(phase)) = data.get_view("curphase") else { fail .Bad("No moon phases") }
+    let .Some(listed) = data.get_view("sundata") else { fail .Unreadable("no sun times") }
+    let events = std.json.decode<Vec<SunEvent>>(listed.encode()) catch { e => fail .Unreadable("$e") }
+    for event in events {
+        if !weathrz.util.has(SUN_EVENTS, event.phen) { fail .Unreadable("unknown sun event `${event.phen}`") }
+    }
+    let .Some(rise) = sun_time(events, "Rise")? else { fail .Bad("No CelestialPhenomena::Rise") }
+    let .Some(set) = sun_time(events, "Set")? else { fail .Bad("No CelestialPhenomena::Set") }
+    let ms = weathrz.util.mod_floor(now.ms, weathrz.time.DAY)
+    let sun = CelestialEvents {
+        is_day: ms > rise.secs.to_i64() * weathrz.time.SECOND && ms < set.secs.to_i64() * weathrz.time.SECOND,
+        begin_twilight: .Some(rise),
+        rise: .Some(rise),
+        upper_transit: sun_time(events, "Upper Transit") ?? .None,
+        set: .Some(set),
+        end_twilight: .Some(set),
+    }
+    (sun, moon_phase_named(phase))
+}
+
+priv fn naval_data(reply: std.json.Value) -> Option<view std.json.Value> {
+    reply.get_view("properties")?.get_view("data")
+}
+
+/// Today's sun and moon at a place, in this computer's time zone.
+priv fn fetch_sun_and_moon(location: WeatherLocation) -> (CelestialEvents, f64)
+    needs { weathrz.http.Http, std.sys.Clock } fails { weathrz.error.WeatherError }
+{
+    let offset_secs = std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0
+    let now = weathrz.time.Utc.now().to_civil(offset_secs)
+    let req = weathrz.http.Request.get(naval_url(location, now, offset_secs))
+    let answer = weathrz.http.Http.fetch(req) catch {
+        e => fail .Network(weathrz.error.NetworkError.of(e, req.url, req.timeout_secs))
+    }
+    let reply = std.json.decode<std.json.Value>(answer.body) catch { _ => fail .Network(.BadJson(req.url.clone())) }
+    read_sun_and_moon(reply, now) catch { e => fail .Data(e) }
+}

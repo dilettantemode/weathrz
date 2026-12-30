@@ -1,0 +1,315 @@
+namespace weathrz.animation
+
+priv fn model_of(id: str) -> FlyerModel fails { std.NotFound } {
+    for model in flyer_models() { if model.def.id == id { return model.clone() } }
+    fail std.NotFound {}
+}
+
+priv fn drawn_side(def: FlyerDef) -> str { if def.right == "" { def.left.clone() } else { def.right.clone() } }
+
+test "every flyer parses and fits the sky" {
+    for model in flyer_models() {
+        assert model.directions() != "none"
+        assert model.height() <= if model.def.kind == .Character { 9 } else { 8 }
+        let looks = model.right.clone()
+        looks.append_move(model.left.clone())
+        for look in looks {
+            let touches_left = false
+            for frame in look.frames {
+                for row in frame {
+                    assert row == row.trim_end()
+                    if !row.is_empty() && !row.starts_with(" ") { touches_left = true }
+                }
+            }
+            assert touches_left
+        }
+    }
+}
+
+test "every drawing credits its artist" {
+    for def in FLYERS {
+        for text in [def.right.clone(), def.left.clone()] { assert text == "" || text.starts_with("# ") }
+    }
+}
+
+test "the witch flies both ways on Halloween nights" {
+    let witch = model_of(WITCH_ID)?
+    assert witch.height() == 7
+    assert witch.width() == 12
+    assert witch.directions() == "both ways"
+    assert witch.def.hours == .HalloweenNight
+    assert !aircraft_ids().contains(WITCH_ID)
+    assert aircraft_ids().contains("plane")
+}
+
+test "ids find aircraft and characters, and keep them apart" {
+    assert find_flyer("plane").get()?.kind == .Aircraft
+    assert find_flyer("ufo").get()?.kind == .Character
+    assert find_flyer("ufo").get()?.id == "ufo"
+    assert find_flyer("kite").is_none()
+    assert !aircraft_ids().contains("ufo")
+    assert !character_ids().contains("plane")
+    assert flyer_ids().len() == FLYERS.len()
+}
+
+test "the listing has a section each for aircraft, characters and the kite" {
+    let lines = flyer_listing().split("\n")
+    assert lines[0] == "Aircraft"
+    let characters = lines.find_index({ line => line == "Characters" }).get()?
+    let kite = lines.find_index({ line => line == "Kite" }).get()?
+    assert characters == 19
+    assert lines[characters - 1] == ""
+    let witch = lines.find_index({ line => line.starts_with("witch") }).get()?
+    assert witch < characters
+    assert lines[witch].contains("Halloween nights")
+    assert lines[witch].contains("both ways")
+    for id in character_ids() {
+        let at = lines.find_index({ line => line.starts_with(id) }).get()?
+        assert at > characters && at < kite - 1
+        if id == "ufo" { assert lines[at].contains("at night") }
+    }
+    assert lines.len() == kite + 2
+    assert lines[kite + 1].starts_with("kite ")
+    assert lines[kite + 1].contains("10 km/h")
+    assert lines[kite + 1].contains("Tate")
+}
+
+test "listing lines are laid out in columns" {
+    let lines = flyer_listing().split("\n")
+    assert lines[1] == "plane         7x16   both ways  normal  any time          P1 + P9, jgs"
+}
+
+/// The runs of ASCII letters and digits, and of the characters in `extra`, in lower case.
+priv fn words_in(text: str, extra: str) -> Vec<str> {
+    let words: Vec<str> = []
+    let word = ""
+    for c: u32 in text.chars() {
+        let kept = c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+        if kept || extra.contains(std.text.from_scalar(c)) {
+            word.push_scalar(c)
+        } else if !word.is_empty() {
+            words.push(word.lower())
+            word = ""
+        }
+    }
+    if !word.is_empty() { words.push(word.lower()) }
+    words
+}
+
+test "no artist's signature is left in the art" {
+    let signatures = [
+        "jgs", "ldb", "ejm", "ejm98", "hjw", "tre", "dew", "wkm", "kh", "fsc", "sl", "wh", "pr59", "bp",
+        "gpyy", "bf", "roland", "billcow168", "llizard",
+    ]
+    for def in FLYERS {
+        for text in [def.right.clone(), def.left.clone()] {
+            for line in text.lines() {
+                if line.starts_with("#") { continue }
+                for word in words_in(line, "") { assert !weathrz.util.has(signatures, word) }
+            }
+        }
+    }
+}
+
+test "every flyer keeps its hours" {
+    let hours = flyer_models().map { model => "${model.def.id}: ${model.def.hours.label()}" }
+    assert hours == [
+        "plane: any time",
+        "prop: any time",
+        "tiny-plane: by day",
+        "mini-plane: by day",
+        "trijet: any time",
+        "banner: by day",
+        "biplane: by day",
+        "airliner: any time",
+        "fighter: any time",
+        "heli: any time",
+        "heli-59: any time",
+        "heli-tiny: any time",
+        "blimp: calm days",
+        "balloon: calm days",
+        "airship: calm days",
+        "witch: Halloween nights",
+        "sleigh: Christmas Eve night",
+        "caped-hero: any time",
+        "ufo: at night",
+        "moon-biker: moonlit nights",
+        "broom-rider: by day",
+        "fairy: at night",
+        "pterosaur: by day",
+        "flying-car: any time",
+        "dragon: by day",
+        "long-dragon: at night",
+    ]
+}
+
+test "there are fifteen aircraft, two seasonal flyers and nine characters" {
+    assert aircraft_ids().len() == 15
+    assert ids_of(.Seasonal) == [WITCH_ID, SLEIGH_ID]
+    assert character_ids().len() == 9
+    assert find_flyer("heli-long").is_none()
+    assert find_flyer("chinook").is_none()
+    for model in flyer_models() {
+        if model.def.fill != .None { assert model.directions() == "both ways" }
+    }
+    assert model_of("heli-tiny")?.left.len() == 6
+}
+
+priv fn block_heights(text: str) -> Vec<u64> { art_blocks(text, "---").map { block => block.len() } }
+
+/// Every drawn character has a known mask letter, and every blank has none.
+priv fn assert_mask_fits(art: str, mask: str) {
+    let drawing = Drawing.parse(art, mask)
+    assert drawing.frames.len() == drawing.masks.len()
+    for i in 0..drawing.frames.len() {
+        assert drawing.frames[i].len() == drawing.masks[i].len()
+        let cells = art_cells(drawing.frames[i], drawing.masks[i])
+        for cell in cells { assert MASK_LETTERS[..].to_vec().contains(cell.letter) }
+        assert art_cells(drawing.masks[i], []).len() == cells.len()
+    }
+}
+
+test "every masked flyer has a mask that matches its art" {
+    for def in FLYERS {
+        if def.kind == .Character { assert def.mask != "" }
+        if def.mask == "" { continue }
+        assert def.right == "" || def.left == ""
+        let art = drawn_side(def)
+        assert art.starts_with("# ")
+        assert def.mask.starts_with("# mask for ")
+        let heights = block_heights(art)
+        for height in heights { assert height == heights[0] }
+        assert block_heights(def.mask) == heights
+        assert_mask_fits(art, def.mask)
+        for frame in parse_frames(art) {
+            for row in frame {
+                for signature in ["BP", "ejm98", "jgs", "ldb", "Tate"] { assert !row.contains(signature) }
+            }
+        }
+    }
+}
+
+test "characters fly their pinned directions" {
+    let directions: Vec<str> = []
+    for model in flyer_models() {
+        if model.def.kind == .Character { directions.push("${model.def.id}: ${model.directions()}") }
+    }
+    assert directions == [
+        "caped-hero: right",
+        "ufo: both ways",
+        "moon-biker: both ways",
+        "broom-rider: both ways",
+        "fairy: both ways",
+        "pterosaur: both ways",
+        "flying-car: right",
+        "dragon: right",
+        "long-dragon: both ways",
+    ]
+}
+
+test "the pterosaur's wings stay on its shoulders" {
+    let pterosaur = model_of("pterosaur")?
+    for frame in pterosaur.right[0].frames {
+        let row = frame.find_index({ row => row.contains("=") }).get()?
+        assert frame[row].find("=")? == 18
+    }
+    for frame in pterosaur.left[0].frames {
+        let row = frame.find_index({ row => row.contains("=") }).get()?
+        assert frame[row].rfind("=")? == 3
+    }
+    assert pterosaur.right[0].frames.len() == 2
+    assert pterosaur.left[0].frames.len() == 2
+}
+
+test "the dragon only moves its wings" {
+    let poses = model_of("dragon")?.right[0].frames.clone()
+    assert poses.len() == 2
+    assert poses[0][3..].to_vec() == poses[1][3..].to_vec()
+    for pose in poses {
+        let eye_row = pose.find_index({ row => row.contains("@") }).get()?
+        assert eye_row == 3
+        assert pose[eye_row].find("@")? == 31
+        assert pose[4].starts_with("<~~--(")
+        assert std.text.count(pose[4], "E") == 2
+    }
+}
+
+test "the fairy keeps her head and feet still" {
+    let fairy = model_of("fairy")?
+    assert fairy.height() == 4
+    assert fairy.width() == 6
+    assert fairy.right[0].frames.len() == 2
+    for frame in fairy.right[0].frames {
+        assert frame[0].find("o")? == 3
+        assert frame[3] == "  /\\"
+    }
+}
+
+test "the long dragon only moves its legs and tail" {
+    let long = model_of("long-dragon")?
+    assert long.height() == 3
+    assert long.width() == 59
+    let frames = long.left[0].frames.clone()
+    assert frames.len() == 2
+    assert frames[0][0] == frames[1][0]
+    assert frames[0][2] != frames[1][2]
+    for frame in frames {
+        assert frame[1].starts_with("<(o")
+        let legs: Vec<u16> = []
+        for cell in art_cells([frame[2].clone()], []) { if cell.dx >= 6 { legs.push(cell.dx) } }
+        assert legs == [9, 10, 38, 39]
+    }
+}
+
+/// Hashes, so that the names themselves are not written here.
+const BORROWED_NAMES: [u64; 13] = [
+    0x3dff_a475_37ea_2280,
+    0xef8b_a5d7_2158_d88d,
+    0x53d8_41de_33c2_3cf1,
+    0xc3c9_1318_f10b_5bfa,
+    0x7e15_d172_ab95_5621,
+    0xcab5_4718_f478_f8fb,
+    0xc6f3_f7f0_ad9d_8cff,
+    0xd718_9724_bf89_2b76,
+    0x957f_6949_5266_c6da,
+    0x902b_832f_e1ce_7416,
+    0x69e8_b1d4_633f_f0df,
+    0xf69f_287a_3cc2_c2f3,
+    0x96ff_baa8_f070_7763,
+]
+
+@overflow(wrap)
+priv fn fnv1a(text: str) -> u64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for i in 0..text.len() { hash = (hash ^ text.byte(i).to_u64()) * 0x0100_0000_01b3 }
+    hash
+}
+
+/// Each word, and each pair of neighbours.
+priv fn words_and_pairs(text: str) -> Vec<str> {
+    let words: Vec<str> = []
+    for word in words_in(text, ".-") {
+        let bare = word.trim_bytes { b => b == '.' || b == '-' }
+        if !bare.is_empty() { words.push(move bare) }
+    }
+    let out = words.clone()
+    for i in 1..words.len() { out.push("${words[i - 1]} ${words[i]}") }
+    out
+}
+
+priv fn has_borrowed_name(text: str) -> bool {
+    let borrowed = BORROWED_NAMES[..].to_vec()
+    words_and_pairs(text).any { word => borrowed.contains(fnv1a(word)) }
+}
+
+test "the word check catches a listed name" {
+    assert words_and_pairs("A piece of FAN ART.").contains("fan art")
+    assert has_borrowed_name("A piece of FAN ART.")
+}
+
+test "the sky carries no borrowed names" {
+    assert !has_borrowed_name(flyer_listing())
+    for def in FLYERS {
+        for text in [drawn_side(def), def.mask.clone(), def.credit.clone()] { assert !has_borrowed_name(text) }
+    }
+}

@@ -1,0 +1,244 @@
+namespace weathrz.startup
+
+const IPINFO: str = "{\"loc\": \"-6.9175,107.6191\", \"city\": \"Bandung\"}"
+
+priv fn asked(args: [str]) -> weathrz.cli.Cli fails { std.NotFound } {
+    match weathrz.cli.parse(args) { .Ok(given) => given.clone(), .Err(_) => fail std.NotFound {} }
+}
+
+priv fn settings(text: str) -> weathrz.config.Config fails { weathrz.error.ConfigError } { weathrz.config.Config.parse(text)? }
+
+struct Settled { config: weathrz.config.Config, origin: Origin, out: str, err: str }
+
+/// The whole way from the flags and the file to a place on the map.
+priv fn settled(args: [str], file: str, vars: [(str, str)], replies: Vec<(str, u64, str)>) -> Settled
+    fails { std.NotFound, weathrz.error.ConfigError, std.Malformed }
+{
+    provide {
+        std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Test,
+        weathrz.http.Http.Canned(replies.clone()),
+    } {
+        for pair in vars { std.sys.Env.Test.set(pair.0, pair.1) }
+        let cli = asked(args)?
+        let config = settings(file)?
+        let origin = find_place(cli, mut config)
+        let config = settle_location(cli, move config, mut origin)
+        name_city(mut config)
+        Settled { config, origin, out: std.sys.Stdio.Capture.stdout_text()?, err: std.sys.Stdio.Capture.stderr_text()? }
+    }
+}
+
+const JAKARTA: str = "[location]\nlatitude = -6.2\nlongitude = 106.8\n"
+
+test "coordinates in the file need no network and no words" {
+    let got = settled([], JAKARTA, [], [])?
+    assert got.config.location.latitude == -6.2
+    assert got.origin == Origin { source: "latitude/longitude in config.toml" }
+    assert got.out == "" && got.err == ""
+}
+
+test "without a location the network is asked" {
+    let got = settled([], "", [], [("ipinfo.io", 200, IPINFO)])?
+    assert got.config.location.latitude == -6.9175
+    assert got.config.location.city == .Some("Bandung")
+    assert got.origin.source == "your IP address (ipinfo.io)"
+    assert got.out == "Auto-detecting location...\nLocation detected: Bandung (-6.9175, 107.6191)\n"
+    let nameless = settled(["--auto-location"], JAKARTA, [], [("ipinfo.io", 200, "{\"loc\": \"1.5,2.5\"}")])?
+    assert nameless.out.ends_with("Location detected: 1.5000, 2.5000\n")
+    assert settled(["--silent"], "", [], [("ipinfo.io", 200, IPINFO)])?.out == ""
+}
+
+test "a failed lookup keeps the configured location" {
+    let got = settled([], "", [], [("ipinfo.io", 404, "")])?
+    assert got.config.location.latitude == 52.52
+    assert got.origin.source == "latitude/longitude in config.toml (the IP lookup failed)"
+    assert got.err.ends_with("Using configured/default location.\n")
+}
+
+test "Berlin is only the default when nobody chose it" {
+    let got = settled([], "[location]\nauto = false\n", [], [])?
+    assert got.origin.source == "the default (Berlin)"
+    assert got.err == "Warning: No location set, defaulting to Berlin (52.52, 13.41).\n"
+    assert settled([], "[location]\nauto = false\n", [(weathrz.config.ENV_LATITUDE, "52.52")], [])?.err == ""
+}
+
+test "a place on the command line wins over everything" {
+    let got = settled(["--location", "-6.92,107.62"], "[location]\nname = \"Lisbon\"\n", [(weathrz.config.ENV_LATITUDE, "1")], [])?
+    assert got.config.location.latitude == -6.92
+    assert got.config.location.city is .None
+    assert got.origin.source == "--location"
+    assert got.origin.place is .Some(_)
+}
+
+test "a place that is not found keeps the configured one" {
+    let got = settled(["--location", "Nowhere"], JAKARTA, [], [("geocoding-api", 200, "{}")])?
+    assert got.config.location.latitude == -6.2
+    assert got.origin.source == "latitude/longitude in config.toml"
+    assert got.err.starts_with("Warning: no place called 'Nowhere'")
+    assert got.err.ends_with("; using the configured location.\n")
+}
+
+test "a name in the file counts unless it is blank or the environment has coordinates" {
+    let named = settings("[location]\nname = \"Bandung\"\n")?
+    assert place_query(asked([])?, named, false) == .Some(("name in config.toml", "Bandung"))
+    assert place_query(asked([])?, named, true) is .None
+    assert place_query(asked([])?, settings("[location]\nname = \"  \"\n")?, false) is .None
+    assert place_query(asked(["--location", "Lisbon"])?, named, true) == .Some(("--location", "Lisbon"))
+}
+
+test "the environment is mentioned" {
+    let vars = [(weathrz.config.ENV_LATITUDE, "1"), (weathrz.config.ENV_LONGITUDE, "2")]
+    let got = settled([], JAKARTA, vars, [])?
+    assert got.origin.source == "WEATHR_LATITUDE / WEATHR_LONGITUDE"
+    assert got.out == "Location overridden via environment: (-6.2000, 106.8000)\n"
+}
+
+test "a city's name is looked up only when it is shown" {
+    let reply: Vec<(str, u64, str)> = [("nominatim", 200, "{\"address\": {\"city\": \"Jakarta\"}}")]
+    let got = settled([], "${JAKARTA}display = \"city\"\n", [], reply)?
+    assert got.config.location.city == .Some("Jakarta")
+    assert got.out == "Resolving city name...\nCity resolved: Jakarta\n"
+    assert settled(["--hide-location"], "${JAKARTA}display = \"city\"\n", [], reply)?.config.location.city is .None
+    assert settled([], "${JAKARTA}display = \"mixed\"\ncity = \"Home\"\n", [], reply)?.config.location.city == .Some("Home")
+}
+
+test "flags go on top of the file" {
+    let all = with_flags(settings(JAKARTA)?, asked(["--hide-location", "--hide-hud", "--imperial", "--silent"])?, false)
+    assert all.location.hide && all.hide_hud && all.silent
+    assert all.units == weathrz.weather.IMPERIAL
+    let metric = with_flags(settings("[units]\ntemperature = \"fahrenheit\"\n")?, asked(["--metric"])?, false)
+    assert metric.units == weathrz.weather.METRIC
+    let none = settings("hide_hud = true\nsilent = true\n[units]\nwind_speed = \"kn\"\n")?
+    assert with_flags(none.clone(), asked([])?, false) == none
+    for flag in ["--line", "--json", "--where"] { assert with_flags(settings(JAKARTA)?, asked([flag.clone()])?, false).silent }
+}
+
+test "the network check of the place needs a place that somebody chose" {
+    let file = "${JAKARTA}ip_check = true\n"
+    assert with_flags(settings(file)?, asked([])?, false).location.ip_check
+    assert !with_flags(settings(file)?, asked([])?, true).location.ip_check
+    for flag in ["--auto-location", "--hide-location", "--simulate=rain"] {
+        assert !with_flags(settings(file)?, asked([flag.clone()])?, false).location.ip_check
+    }
+}
+
+test "a broken file is explained and the defaults are used" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("HOME", "/home/me")
+        let path = weathrz.config.config_path() ?? ""
+        std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+        std.sys.Fs.write_atomic(path, std.bytes.of_str("silent = 5"))?
+        assert load_config() == weathrz.config.Config {}
+        let said = std.sys.Stdio.Capture.stderr_text()?
+        assert said.starts_with("Error loading config: invalid TOML syntax in config file\n\nFix or recreate it at:\n  Linux: ")
+        assert said.ends_with("  auto = false  # Set to true to auto-detect location\n\n")
+    }
+}
+
+test "matches of --locate are numbered" {
+    assert locate_listing("Xyz", []) == "No place matches 'Xyz'."
+    let bandung = weathrz.places.Place { name: "Bandung", latitude: -6.92, longitude: 107.62, admin1: .Some("West Java"), country: .Some("Indonesia") }
+    assert locate_listing("bandung", [bandung])
+        == " 1  Bandung  West Java, Indonesia  (-6.9200, 107.6200)\n\nPut one in config.toml as [location] name = \"<name>, <region or country code>\",\nor use latitude/longitude."
+}
+
+test "--where names the place, its source and the holidays" {
+    let config = settings("${JAKARTA}city = \"Jakarta\"\n")?
+    assert where_text(config, "--location", .Some("Indonesia"))
+        == "Jakarta (-6.2000, 106.8000) · from --location\nHolidays: Indonesia"
+    assert where_text(settings(JAKARTA)?, "x", .None)
+        == "(no place name) (-6.2000, 106.8000) · from x\nHolidays: the yearly ones only"
+}
+
+test "paths are shown from home" {
+    assert shown_path(.Some("/home/me/.config/weathrz/config.toml"), .Some("/home/me")) == "~/.config/weathrz/config.toml"
+    assert shown_path(.Some("/home/meg/x"), .Some("/home/me")) == "/home/meg/x"
+    assert shown_path(.Some("/etc/x"), .None) == "/etc/x"
+    assert shown_path(.None, .Some("/home/me")) == "(no config directory)"
+}
+
+test "the help card's rows" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/me")
+        let rows = help_info(settings(JAKARTA)?, "--location", .None, 2, 1)
+        assert rows.len() == 7
+        assert rows[0].1 == "unnamed (-6.2000, 106.8000)"
+        assert rows[1].1 == "--location"
+        assert rows[2].1 == "the yearly ones only"
+        assert rows[3].1.starts_with("~/") && rows[3].1.ends_with("/weathrz/config.toml")
+        assert rows[4].1.ends_with("/weathrz/events.toml · 2 days, 1 moved")
+        assert rows[6].1 == "weathrz ${weathrz.VERSION} (a weathr fork)"
+    }
+}
+
+test "notices keep their order" {
+    let config = settings("hide = \"house\"\nfps = 99\ntrees = \"x\"\nlanguage = \"x\"\nglyphs = \"x\"\nicons = \"x\"\n")?
+    let lines = notices(config, ["theme"], ["event"], ["flyer"], .Some("nyepi"))
+    let starts = [
+        "Warning: theme", "Warning: hide: ", "Warning: fps = 99", "Warning: event", "Warning: flyer",
+        "note: event 'nyepi' is disabled in config.toml", "Warning: trees", "Warning: language", "Warning: glyphs", "Warning: icons",
+    ]
+    assert lines.len() == starts.len()
+    for i in 0..starts.len() { assert lines[i].starts_with(starts[i]) }
+    assert notices(settings("")?, [], [], [], .None).is_empty()
+}
+
+/// What the flags make of 5 March 2026, noon, in Jakarta.
+priv fn chosen(args: [str], mut events: weathrz.events.EventSettings) -> Result<Showing, str> fails { std.NotFound } {
+    provide { std.sys.Clock.Test } {
+        let place = weathrz.places.Place { name: "Tokyo", latitude: 35.68, longitude: 139.69, country_code: .Some("JP") }
+        let at = weathrz.config.Location { latitude: 35.68, longitude: 139.69 }
+        let config = weathrz.config.Config { location: at }
+        let now = weathrz.time.Civil.of(2026, 3, 5, 12, 0)
+        choose_day(asked(args)?, config, Origin { source: "--location", place: .Some(place) }, now, mut events)
+    }
+}
+
+test "without flags the clock is real and a named place brings its country" {
+    let events = weathrz.events.EventSettings.new()
+    assert chosen([], mut events)? is .Ok(showing) && showing.clock is .Real && showing.preview is .None
+    assert events.country == .Some("jp") || events.country == .Some("JP")
+}
+
+test "--country wins over the place, and a wrong one is refused" {
+    let events = weathrz.events.EventSettings.new()
+    assert chosen(["--country", "none"], mut events)? is .Ok(_)
+    assert events.country is .None
+    let events = weathrz.events.EventSettings.new()
+    assert chosen(["--country", "xx"], mut events)? is .Err(message)
+        && message.starts_with("--country = \"xx\" is not known (use \"auto\"") && !message.contains("; using")
+}
+
+test "--event sets the clock to the event, in its own country" {
+    let events = weathrz.events.EventSettings.new()
+    assert chosen(["--event", "halloween"], mut events)? is .Ok(showing)
+        && showing.clock is .Fake { start, .. } && start.date() == std.time.Date { year: 2026, month: 10, day: 31 }
+        && showing.preview is .Some(def) && def.id == "halloween"
+    let events = weathrz.events.EventSettings.new()
+    assert chosen(["--event", "id:nyepi"], mut events)? is .Ok(_)
+    assert weathrz.events.known_country(events.country ?? "") == .Some("ID")
+    let events = weathrz.events.EventSettings.new()
+    assert chosen(["--event", "nosuch"], mut events)? is .Err(message) && message.starts_with("--event: unknown event 'nosuch'")
+}
+
+test "--date sets the clock" {
+    let events = weathrz.events.EventSettings.new()
+    assert chosen(["--date", "2027-01-02T03:04"], mut events)? is .Ok(showing)
+        && showing.clock is .Fake { start, .. } && start == weathrz.time.Civil.of(2027, 1, 2, 3, 4)
+    assert chosen(["--date", "soon"], mut events)? is .Err(message) && message.starts_with("invalid --date 'soon'")
+}
+
+test "an event without a date ahead is explained" {
+    let settings = weathrz.events.EventSettings.new()
+    let found = settings.find("id:nyepi")
+    assert found is .Ok(def) && no_date_message(def, weathrz.time.Civil.of(2060, 3, 5, 0, 0))
+        == "No known date for id:nyepi after 2060-03-05: its dates are bundled through 2028 and moon days calculated 20 years past that. Use --date to preview it."
+}
+
+test "the home folder comes from the user list when HOME is missing" {
+    let users = "root:x:0:0:root:/root:/bin/sh\nbroken line\nme:x:1000:1000:Me,,,:/home/me:/bin/zsh\nnobody:x:99:99:::/bin/false\n"
+    assert home_of(1000, users) == .Some("/home/me")
+    assert home_of(0, users) == .Some("/root")
+    assert home_of(99, users) == .None
+    assert home_of(5, users) == .None
+}

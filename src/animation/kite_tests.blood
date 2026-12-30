@@ -1,0 +1,252 @@
+namespace weathrz.animation
+
+/// A dry day with the ground at row 25 and the roof at row 15.
+priv fn kite_day(width: u16) -> KiteNow {
+    KiteNow {
+        width, horizon_y: 25, band: SkyBand.below_hud(15),
+        is_day: true, clear: true, offline: false, festival: false, flag_kite: false,
+    }
+}
+
+priv fn windy_kite(kmh: f32) -> Kite {
+    let kite = Kite.new(false)
+    kite.on_wind(Wind { speed_kmh: kmh, direction_deg: 0.0 })
+    kite
+}
+
+/// Ticks until the kite reaches a stage, which it must within forty minutes.
+priv fn run_until(mut kite: Kite, now: KiteNow, stage: KiteStage, mut rng: weathrz.rng.Rng) -> u32 {
+    for tick in 0..40 * 60 * KITE_FPS {
+        if kite.stage == stage { return tick }
+        advance_kite(mut kite, now, mut rng)
+    }
+    assert false
+    0
+}
+
+test "the kite and flyer masks match their art" {
+    assert_mask_fits(weathrz.assets.KITE_FLYER, weathrz.assets.KITE_FLYER_MASK)
+    for mask in [weathrz.assets.KITE_KITE_MASK, FLAG_KITE_MASK, BRIGHT_KITE_MASK] {
+        assert_mask_fits(weathrz.assets.KITE_KITE, mask)
+    }
+}
+
+test "a preview can fly for years" {
+    let rng = weathrz.rng.Rng.from_seed(8)
+    let kite = Kite.new(true)
+    run_until(mut kite, kite_day(110), .Fly, mut rng)
+    kite.sway_ticks = std.u32.MAX - 2
+    kite.stage_ticks = std.u32.MAX - 2
+    for _ in 0..10u64 { advance_kite(mut kite, kite_day(110), mut rng) }
+    assert kite.stage == .Fly
+    assert !kite_pieces(kite, kite_day(110)).is_empty()
+}
+
+test "dusk during the walk on sends the flyer back" {
+    let rng = weathrz.rng.Rng.from_seed(9)
+    let kite = windy_kite(20.0)
+    let day = kite_day(110)
+    run_until(mut kite, day, .WalkOn, mut rng)
+    for _ in 0..STEP_TICKS * 2 { advance_kite(mut kite, day, mut rng) }
+    advance_kite(mut kite, KiteNow { is_day: false, ..day }, mut rng)
+    assert kite.stage == .WalkOff
+}
+
+priv fn string_length(pieces: Vec<KitePiece>) -> i32 {
+    let n: i32 = 0
+    for piece in pieces { if piece.letter == STRING_LETTER { n += 1 } }
+    n
+}
+
+test "dusk during the climb reels in from the same height" {
+    let rng = weathrz.rng.Rng.from_seed(10)
+    let kite = windy_kite(20.0)
+    let day = kite_day(110)
+    let dusk = KiteNow { is_day: false, ..day }
+    run_until(mut kite, day, .Climb, mut rng)
+    for _ in 0..CLIMB_TICKS / 2 { advance_kite(mut kite, day, mut rng) }
+    let before = string_length(kite_pieces(kite, day))
+    assert before > 2
+    advance_kite(mut kite, dusk, mut rng)
+    assert kite.stage == .Reel
+    assert (before - string_length(kite_pieces(kite, dusk))).abs() <= 1
+}
+
+test "the kite climbs with the wind" {
+    let band = SkyBand.below_hud(15)
+    assert kite_bottom(band, 10.0) == 14
+    assert kite_bottom(band, 20.0) == 9
+    assert kite_bottom(band, 30.0) == 4
+    assert kite_bottom(band, 60.0) == 4
+    assert string_rows(kite_day(110), 20.0) == .Some(15)
+}
+
+test "no sky or no room means no kite" {
+    assert string_rows(KiteNow { band: SkyBand.below_hud(4), ..kite_day(110) }, 20.0) == .None
+    assert string_rows(kite_day(6), 10.0) == .None
+    assert string_rows(kite_day(20), 30.0) == .Some(19)
+}
+
+test "the kite never crosses the left edge" {
+    let kite = Kite.new(false)
+    let flown: u64 = 0
+    let winds: [f32; 4] = [10.0, 18.0, 26.0, 40.0]
+    for width in 10..141u16 {
+        for wind in winds {
+            let .Some(rows) = string_rows(kite_day(width), wind) else { continue }
+            flown += 1
+            let reach = sway_reach(wind)
+            for sway in - reach..reach + 1 {
+                let pieces: Vec<KitePiece> = []
+                push_kite(mut pieces, kite.plain_kite, width.to_i32() - HAND_FROM_RIGHT, 25, rows, sway)
+                for piece in pieces { assert piece.x >= 0 }
+            }
+        }
+    }
+    assert flown > 0
+}
+
+test "the string runs from the kite to the hand" {
+    let kite = Kite.new(false)
+    for sway in -2..3i32 {
+        let pieces: Vec<KitePiece> = []
+        push_kite(mut pieces, kite.plain_kite, 105, 25, 15, sway)
+        let string = pieces.filter { piece => piece.letter == STRING_LETTER }
+        assert string.len() == 15
+        assert string[14].x == 104
+        assert string[14].y == 24
+        assert string[0].ch == '\\'
+        for i in 1..string.len() {
+            assert string[i].y == string[i - 1].y + 1
+            let step = string[i].x - string[i - 1].x
+            assert step == 0 || step == 1
+            assert string[i].ch == if step == 1 { '\\' } else { '|' }
+        }
+        let sail = pieces.filter { piece => piece.letter != STRING_LETTER }
+        assert sail.map({ piece => piece.ch }) == weathrz.util.chars("/\\\\/")
+        assert sail.map({ piece => piece.y }) == [8, 8, 9, 9]
+    }
+}
+
+test "a spell walks on, climbs, flies, reels in and walks off" {
+    let rng = weathrz.rng.Rng.from_seed(1)
+    let kite = windy_kite(20.0)
+    let day = kite_day(110)
+    let first = run_until(mut kite, day, .WalkOn, mut rng)
+    assert first >= 60 * KITE_FPS && first <= 180 * KITE_FPS + 1
+    let walk = WALK_COLUMNS.to_u32() * STEP_TICKS
+    assert run_until(mut kite, day, .Climb, mut rng) == walk
+    let hands = kite_pieces(kite, day).filter { piece => piece.ch == '+' }
+    assert hands[0].x == 105
+    assert hands[0].y == 25
+    assert run_until(mut kite, day, .Fly, mut rng) == CLIMB_TICKS
+    let flying = run_until(mut kite, day, .Reel, mut rng)
+    assert flying >= KITE_SPELL_FRAMES.0 && flying <= KITE_SPELL_FRAMES.1
+    assert run_until(mut kite, day, .WalkOff, mut rng) == REEL_TICKS
+    assert run_until(mut kite, day, .Waiting, mut rng) == walk
+    let rest = run_until(mut kite, day, .WalkOn, mut rng)
+    assert rest >= 20 * 60 * KITE_FPS && rest <= 30 * 60 * KITE_FPS + 1
+}
+
+test "the kite reels in when the wind drops or at dusk" {
+    let rng = weathrz.rng.Rng.from_seed(2)
+    let kite = windy_kite(20.0)
+    run_until(mut kite, kite_day(110), .Fly, mut rng)
+    kite.on_wind(Wind { speed_kmh: 8.0, direction_deg: 0.0 })
+    advance_kite(mut kite, kite_day(110), mut rng)
+    assert kite.stage == .Reel
+
+    let other = windy_kite(20.0)
+    run_until(mut other, kite_day(110), .Fly, mut rng)
+    advance_kite(mut other, KiteNow { is_day: false, ..kite_day(110) }, mut rng)
+    assert other.stage == .Reel
+}
+
+test "rain ends the spell at once" {
+    let rng = weathrz.rng.Rng.from_seed(3)
+    let kite = windy_kite(20.0)
+    run_until(mut kite, kite_day(110), .Fly, mut rng)
+    let wet = KiteNow { clear: false, ..kite_day(110) }
+    advance_kite(mut kite, wet, mut rng)
+    assert kite.stage == .Waiting
+    assert kite_pieces(kite, wet).is_empty()
+    let cooldown = kite.cooldown ?? 0
+    assert cooldown >= NEXT_KITE_FRAMES.0 && cooldown <= NEXT_KITE_FRAMES.1
+}
+
+/// The mask letters of the kite itself, without the flyer and the string.
+priv fn sail_letters(pieces: Vec<KitePiece>) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for piece in pieces {
+        if (piece.ch == '/' || piece.ch == '\\') && piece.letter != STRING_LETTER { out.push(piece.letter) }
+    }
+    out
+}
+
+test "a kite festival keeps a kite in the country's colours up all day in a light wind" {
+    let rng = weathrz.rng.Rng.from_seed(7)
+    let kite = windy_kite(6.0)
+    let festival = KiteNow { festival: true, flag_kite: true, ..kite_day(110) }
+    assert run_until(mut kite, festival, .Fly, mut rng) < 15 * KITE_FPS
+    for _ in 0..2 * 60 * 60 * KITE_FPS {
+        advance_kite(mut kite, festival, mut rng)
+        assert kite.stage == .Fly
+    }
+    let flag = sail_letters(kite_pieces(kite, festival))
+    assert flag.contains('r')
+    assert flag.contains('f')
+    let bright = sail_letters(kite_pieces(kite, KiteNow { flag_kite: false, ..festival }))
+    assert bright.contains('m')
+    assert bright.contains('y')
+    assert !bright.contains('r')
+    run_until(mut kite, KiteNow { is_day: false, ..festival }, .Waiting, mut rng)
+    let ordinary = windy_kite(6.0)
+    for _ in 0..10 * 60 * KITE_FPS {
+        advance_kite(mut ordinary, kite_day(110), mut rng)
+        assert ordinary.stage == .Waiting
+    }
+}
+
+test "an offline or unknown wind counts as calm" {
+    let rng = weathrz.rng.Rng.from_seed(4)
+    let kite = windy_kite(40.0)
+    let unknown = Kite.new(false)
+    let offline = KiteNow { offline: true, ..kite_day(110) }
+    for _ in 0..10 * 60 * KITE_FPS {
+        advance_kite(mut kite, offline, mut rng)
+        assert kite.stage == .Waiting
+        advance_kite(mut unknown, kite_day(110), mut rng)
+        assert unknown.stage == .Waiting
+    }
+}
+
+test "waiting at night draws no random numbers" {
+    let rng = weathrz.rng.Rng.from_seed(5)
+    let kite = windy_kite(20.0)
+    for _ in 0..1000u64 { advance_kite(mut kite, KiteNow { is_day: false, ..kite_day(110) }, mut rng) }
+    assert kite.cooldown == .None
+    assert kite.stage == .Waiting
+    assert rng.drawn() == 0
+}
+
+test "the preview comes within a second and stays" {
+    let rng = weathrz.rng.Rng.from_seed(6)
+    let kite = Kite.new(true)
+    let night = KiteNow { is_day: false, ..kite_day(110) }
+    assert run_until(mut kite, night, .WalkOn, mut rng) <= KITE_FPS + 1
+    for _ in 0..10 * 60 * KITE_FPS { advance_kite(mut kite, night, mut rng) }
+    assert kite.stage == .Fly
+    advance_kite(mut kite, KiteNow { clear: false, ..night }, mut rng)
+    assert kite.stage == .Waiting
+    assert run_until(mut kite, night, .WalkOn, mut rng) <= KITE_FPS + 1
+}
+
+test "a resize that leaves no room ends the spell" {
+    let rng = weathrz.rng.Rng.from_seed(7)
+    let kite = windy_kite(20.0)
+    run_until(mut kite, kite_day(110), .Fly, mut rng)
+    let tiny = KiteNow { width: 20, horizon_y: 0, band: SkyBand.below_hud(0), ..kite_day(110) }
+    advance_kite(mut kite, tiny, mut rng)
+    assert kite.stage == .Waiting
+    assert kite_pieces(kite, tiny).is_empty()
+}

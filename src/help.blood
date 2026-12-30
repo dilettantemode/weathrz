@@ -1,0 +1,52 @@
+/// The boxed cards over the scene: rows of a label and a fact, lined up and framed.
+namespace weathrz.help
+
+const MIN_INNER: u64 = 20
+
+/// `text` cut to `width` characters, with `~` where something is missing.
+priv fn clip(text: str, width: u64) -> str {
+    let chars = weathrz.util.chars(text)
+    if chars.len() <= width { return text.clone() }
+    chars.truncate(weathrz.util.less64(width, 1))
+    chars.push('~')
+    weathrz.util.text(chars)
+}
+
+priv fn padded(text: str, width: u64) -> str {
+    let out = ""
+    std.text.push_pad_end(mut out, text, width, std.text.Char(' '))
+    out
+}
+
+priv fn widest(rows: [str]) -> u64 {
+    let most: u64 = 0
+    for row in rows { most = std.num.max(most, weathrz.util.width(row)) }
+    most
+}
+
+/// The help card: the keys, a blank row, then `info`.
+pub fn rows(info: [(str, str)]) -> Vec<str> {
+    let pairs: Vec<(str, str)> = []
+    for pair in weathrz.text.HELP_KEYS { pairs.push(pair.clone()) }
+    pairs.push(("", ""))
+    for pair in info { pairs.push(pair.clone()) }
+    aligned(pairs)
+}
+
+/// Each label and its value, the values starting in one column.
+pub fn aligned(pairs: Vec<(str, str)>) -> Vec<str> {
+    let column = widest(pairs.map { pair => pair.0.clone() })
+    pairs.map { pair => "${padded(pair.0, column)}  ${pair.1}".trim_end() }
+}
+
+/// The rows in a box that fits the pane; nothing when the pane is too small for one.
+pub fn framed(title: str, rows: [str], width: u16, height: u16) -> Vec<str> {
+    let inner = std.num.min(std.num.max(widest(rows), MIN_INNER), weathrz.util.less64(width.to_u64(), 6))
+    if inner < 4 || height < 5 { return [] }
+    let room = std.num.min(rows.len(), height.to_u64() - 4)
+    let line = "-".repeat(weathrz.util.less64(inner + 1, weathrz.util.width(title) + 2))
+    let out: Vec<str> = ["+- $title $line+"]
+    for row in rows[..room] { out.push("| ${padded(clip(row, inner), inner)} |") }
+    out.push("+${"-".repeat(inner + 2)}+")
+    out
+}

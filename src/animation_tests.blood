@@ -1,0 +1,40 @@
+namespace weathrz.animation
+
+priv fn picture(rows: [str]) -> Vec<str> {
+    solid_cells(rows).map { row => {
+        let out = ""
+        for on in row { out.push(if on { "#" } else { "." }) }
+        out
+    } }
+}
+
+test "a closed outline fills and an open one does not" {
+    assert picture([" .--. ", "(    )", " `--' "]) == [".####.", "######", ".####."]
+    assert picture(["|  |", "|__|"]) == ["#..#", "####"]
+}
+
+test "short rows count as open space" {
+    assert picture(["(  )", "("]) == ["#..#", "#..."]
+}
+
+test "the band sits between the status bar and the roof" {
+    assert SkyBand.below_hud(15) == SkyBand { top: 3, bottom: 15 }
+    assert SkyBand.below_hud(15).height() == 12
+    assert SkyBand.below_hud(2).height() == 0
+}
+
+test "birds cross a dry day and stay home in the rain" {
+    let stage = Stage.new(80, 24)
+    let birds = Birds.new()
+    let rng = weathrz.rng.Rng.from_seed(7)
+    let r = weathrz.render.Renderer.headless(80, 24)
+    let seen = false
+    for _ in 0..600 {
+        play(mut birds, stage, mut rng, mut r)
+        if r.text().contains("v") { seen = true }
+    }
+    assert seen
+    stage.state.weather_conditions.is_raining = true
+    play(mut birds, stage, mut rng, mut r)
+    assert r.text().trim().is_empty()
+}

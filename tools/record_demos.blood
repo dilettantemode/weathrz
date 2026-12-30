@@ -1,0 +1,218 @@
+/// Records the README demo GIFs. Runs weathrz in a pseudo-terminal for each scene, saves its
+/// output as an asciicast v2 file, then renders it with agg (https://github.com/asciinema/agg).
+/// Each scene gets its own config and its place's time zone, so dates and event times are local there.
+///
+///     blood run tools/record_demos.blood -- --font-dir ~/fonts/JetBrainsMono
+///     blood run tools/record_demos.blood -- --font-dir ~/fonts/JetBrainsMono --only day,storm
+///
+/// Linux and macOS only: the pseudo-terminal comes from the system's `script` program.
+namespace record_demos
+
+const COLS: u64 = 120
+const ROWS: u64 = 32
+/// The start is cut off the recording, so a GIF does not open on an empty screen.
+const SETTLE_NS: u64 = 1_500_000_000
+/// How long into the GIF a scene's keys are typed.
+const KEYS_AT_NS: u64 = 1_000_000_000
+const READ_NS: u64 = 20_000_000
+const CLOSE_NS: u64 = 5_000_000_000
+const SIGTERM: i32 = 15
+const FONTS: str = "JetBrainsMono Nerd Font Mono,DejaVu Sans Mono,DejaVu Sans,Unifont"
+/// Tokyo Night: background, text, then the 16 terminal colours.
+const THEME: str = "1a1b26,c0caf5,15161e,f7768e,9ece6a,e0af68,7aa2f7,bb9af7,7dcfff,a9b1d6,414868,f7768e,9ece6a,e0af68,7aa2f7,bb9af7,7dcfff,c0caf5"
+
+struct Place { latitude: f64, longitude: f64, city: str, zone: str }
+
+const LISBON: Place = Place { latitude: 38.7223, longitude: -9.1393, city: "Lisbon", zone: "Europe/Lisbon" }
+const OSLO: Place = Place { latitude: 59.9139, longitude: 10.7522, city: "Oslo", zone: "Europe/Oslo" }
+const DELHI: Place = Place { latitude: 28.6139, longitude: 77.2090, city: "New Delhi", zone: "Asia/Kolkata" }
+const TOKYO: Place = Place { latitude: 35.6762, longitude: 139.6503, city: "Tokyo", zone: "Asia/Tokyo" }
+const SEOUL: Place = Place { latitude: 37.5665, longitude: 126.9780, city: "Seoul", zone: "Asia/Seoul" }
+const BANGKOK: Place = Place { latitude: 13.7563, longitude: 100.5018, city: "Bangkok", zone: "Asia/Bangkok" }
+const RIO: Place = Place { latitude: -22.9068, longitude: -43.1729, city: "Rio de Janeiro", zone: "America/Sao_Paulo" }
+const ADDIS: Place = Place { latitude: 9.0300, longitude: 38.7400, city: "Addis Ababa", zone: "Africa/Addis_Ababa" }
+const KUALA_LUMPUR: Place = Place { latitude: 3.1390, longitude: 101.6869, city: "Kuala Lumpur", zone: "Asia/Kuala_Lumpur" }
+const SYDNEY: Place = Place { latitude: -33.8688, longitude: 151.2093, city: "Sydney", zone: "Australia/Sydney" }
+const MEXICO: Place = Place { latitude: 19.4326, longitude: -99.1332, city: "Mexico City", zone: "America/Mexico_City" }
+
+struct Scene {
+    name: str
+    place: Place
+    /// What weathrz is started with, as typed in a shell.
+    flags: str
+    painted: bool = false
+    keys: str = ""
+}
+
+const SCENES: [Scene; 14] = [
+    Scene { name: "day", place: LISBON, flags: "--simulate clear --date 2026-06-10T11:00 --flyer kite" },
+    Scene { name: "storm", place: LISBON, flags: "--simulate thunderstorm --night", painted: true },
+    Scene { name: "snow", place: OSLO, flags: "--simulate snow --date 2026-01-15T12:00" },
+    Scene { name: "chuseok", place: SEOUL, flags: "--event kr:chuseok --simulate clear", painted: true },
+    Scene { name: "songkran", place: BANGKOK, flags: "--event th:songkran --simulate clear" },
+    Scene { name: "carnival", place: RIO, flags: "--event br:carnival --simulate clear" },
+    Scene { name: "meskel", place: ADDIS, flags: "--event et:meskel --simulate clear" },
+    Scene { name: "diwali", place: DELHI, flags: "--event in:diwali --simulate clear" },
+    Scene { name: "hari-raya", place: KUALA_LUMPUR, flags: "--event my:eid_al_fitr --simulate clear" },
+    Scene { name: "childrens-day", place: TOKYO, flags: "--event jp:childrens_day --simulate clear" },
+    Scene { name: "anzac-day", place: SYDNEY, flags: "--event au:anzac_day_half_mast --simulate clear" },
+    Scene { name: "new-year", place: LISBON, flags: "--event new_year --simulate clear" },
+    Scene { name: "halloween", place: LISBON, flags: "--event halloween --simulate clear --flyer witch" },
+    Scene { name: "details", place: MEXICO, flags: "--simulate partly-cloudy --date 2026-09-16T10:00", keys: "i" },
+]
+
+@derive(cli.Command)
+@cli.Command(name: "record_demos", about: "Records the README demo GIFs")
+struct Options {
+    @cli.Command(value_name: "DIR", help: "A folder with a Nerd Font")
+    font_dir: str
+    @cli.Command(value_name: "PATH", default: "weathrz", help: "The weathrz to record")
+    bin: str
+    @cli.Command(value_name: "PATH", default: "agg", help: "The agg that renders the GIFs")
+    agg: str
+    @cli.Command(value_name: "DIR", default: "docs/demo", help: "Where the GIFs go")
+    out: str
+    @cli.Command(value_name: "SECONDS", default: "10", help: "How long each GIF is")
+    secs: f64
+    @cli.Command(value_name: "NAMES", default: "", help: "Record these scenes only, such as day,storm")
+    only: str
+}
+
+struct Chunk { at_ns: u64, bytes: std.bytes.Bytes }
+
+fn config_for(scene: Scene) -> str {
+    let place = scene.place
+    let glyphs = if scene.painted { "fine" } else { "unicode" }
+    let sky = if scene.painted { "[sky]\npainted = true\n" } else { "" }
+    """
+    theme = "tokyo-night"
+    icons = "nerd"
+    glyphs = "$glyphs"
+    silent = true
+    [location]
+    auto = false
+    latitude = ${place.latitude}
+    longitude = ${place.longitude}
+    city = "${place.city}"
+    display = "city"
+    $sky
+    """
+}
+
+/// weathrz inside `script`, which gives it a pseudo-terminal and passes its output on.
+fn in_terminal(scene: Scene, bin: str, config_home: str) -> std.sys.Command {
+    let cmd = std.sys.command("env")
+    cmd.args = [
+        "TERM=xterm-256color", "COLORTERM=truecolor", "LANG=C.UTF-8", "SHELL=/bin/sh", "TZ=${scene.place.zone}",
+        "XDG_CONFIG_HOME=$config_home", "XDG_CACHE_HOME=$config_home/cache", "WEATHRZ_DEMO_BIN=$bin", "script", "-q",
+    ]
+    let line = "stty cols $COLS rows $ROWS; exec \"$$WEATHRZ_DEMO_BIN\" ${scene.flags}"
+    let rest: Vec<str> = if std.os.macos() { ["/dev/null", "sh", "-c", line] } else { ["-c", line, "/dev/null"] }
+    cmd.args.append_move(move rest)
+    cmd
+}
+
+/// Everything the scene printed, with when it came.
+fn record(scene: Scene, bin: str, config_home: str, secs: f64) -> Vec<Chunk>
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError }
+{
+    let child = std.sys.spawn_io(in_terminal(scene, bin, config_home), std.sys.SpawnOptions.piped())?
+    let chunks: Vec<Chunk> = []
+    let start = std.sys.Clock.now()
+    let end = SETTLE_NS + (secs * 1e9).to_u64()
+    let keys = scene.keys
+    loop {
+        let at_ns = std.sys.Clock.now() - start
+        if at_ns >= end { break }
+        if !keys.is_empty() && at_ns > SETTLE_NS + KEYS_AT_NS {
+            child.write_all(std.bytes.of_str(keys)) ?? ()
+            keys = ""
+        }
+        let bytes = std.bytes.Bytes.new()
+        let got = child.read_stdout_within(mut bytes, READ_NS) catch {
+            std.sys.IoError { kind, .. } => if kind is .TimedOut { continue } else { break }
+        }
+        if got == 0 { break }
+        chunks.push(Chunk { at_ns: std.sys.Clock.now() - start, bytes: move bytes })
+    }
+    // `script` passes this on to weathrz, which then gives the terminal back.
+    std.sys.Process.kill(child.pid().to_u64(), SIGTERM) ?? ()
+    let rest = std.bytes.Bytes.new()
+    while std.sys.Clock.now() - start < end + CLOSE_NS && (child.read_stdout_within(mut rest, CLOSE_NS) ?? 0) > 0 {}
+    child.abort()
+    chunks
+}
+
+/// How many bytes at the end are the start of a character whose rest comes with the next read.
+fn unfinished(bytes: [u8]) -> u64 {
+    for back in 1..=std.num.min(bytes.len(), 3) {
+        let byte = bytes[bytes.len() - back]
+        if byte < 0x80 { return 0 }
+        if byte >= 0xC0 {
+            let whole: u64 = if byte >= 0xF0 { 4 } else if byte >= 0xE0 { 3 } else { 2 }
+            return if whole > back { back } else { 0 }
+        }
+    }
+    0
+}
+
+/// The recording as an asciicast: a header, then `[seconds, "o", text]` a line.
+fn cast(chunks: [Chunk]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"version\": 2, \"width\": $COLS, \"height\": $ROWS}\n")
+    let pending = std.bytes.Bytes.new()
+    for chunk in chunks {
+        pending.push_bytes(chunk.bytes)
+        let whole = pending.len() - unfinished(pending)
+        if whole == 0 { continue }
+        let after_ns = if chunk.at_ns > SETTLE_NS { chunk.at_ns - SETTLE_NS } else { 0 }
+        out.push_str("[${std.text.fmt_f64_fixed(after_ns.to_f64() / 1e9, 4)}, \"o\", ")
+        std.json.push_str(mut out, std.text.from_utf8_lossy(pending.view_of()[..whole]))
+        out.push_str("]\n")
+        pending.consume(whole)
+    }
+    out
+}
+
+fn render(cast_path: str, gif: str, o: Options) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(o.agg)
+    cmd.args = [
+        "--quiet", "--font-dir", o.font_dir.clone(), "--text-font-family", FONTS, "--theme", THEME,
+        "--font-size", "14", "--fps-cap", "15", cast_path.clone(), gif.clone(),
+    ]
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    let _ = std.sys.Process.run(cmd)?
+}
+
+fn record_all(o: Options, scratch: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, std.sys.Nonzero }
+{
+    let only = o.only.split(",")
+    std.sys.Fs.make_dir_all(o.out)?
+    for scene in SCENES {
+        if !o.only.is_empty() && !only.contains(scene.name) { continue }
+        let home = "$scratch/${scene.name}"
+        std.sys.Fs.make_dir_all("$home/weathrz")?
+        std.sys.Fs.write("$home/weathrz/config.toml", std.text.into_bytes(config_for(scene)).into_vec())?
+        let cast_path = "$scratch/${scene.name}.cast"
+        std.sys.Fs.write(cast_path, cast(record(scene, o.bin, home, o.secs)?).into_vec())?
+        let gif = "${o.out}/${scene.name}.gif"
+        render(cast_path, gif, o)?
+        std.sys.Stdio.write_out("$gif: ${std.sys.Fs.stat(gif)?.len / 1024} KiB\n")?
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    try {
+        let o = cli.parse<Options>(std.os.args())?
+        let scratch = std.test.TempDir.with_prefix("weathrz-demos")?
+        defer std.test.TempDir.close_quiet(move scratch)
+        record_all(o, scratch.path())?
+        0
+    } catch {
+        std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("record_demos: $path: $kind"); 1 }
+        std.sys.Nonzero { .. } => { std.sys.Stdio.eprintln("record_demos: agg failed"); 1 }
+        e => cli.report(e)
+    }
+}

@@ -1,0 +1,29 @@
+namespace weathrz.animation
+
+const SONGKRAN_PANE: Size = Size { width: 120, height: 32 }
+
+test "water arcs up and lands in the yard" {
+    let thrown = WaterThrow { x: 50.0, y: 24.0, toward: 1.0, reach: 0.6, lift: 0.5, age: 0, letter: 'c' }
+    let peak = std.i32.MAX
+    for frame in 0u32..40 { peak = std.num.min(peak, water_at(thrown, frame).1) }
+    assert peak <= 21
+    let landing: u32 = 1
+    while landing < 80 && !has_landed(WaterThrow { age: landing, ..thrown }) { landing += 1 }
+    assert landing < 80
+    assert water_at(thrown, landing).0 > 55 // it travels away from the thrower
+}
+
+test "splashes dry and a new day starts dry" {
+    let rng = weathrz.rng.Rng.from_seed(2)
+    let water = Songkran.new()
+    for _ in 0..600 {
+        step_songkran(mut water, date_of(2027, 4, 13), SONGKRAN_PANE, 25, mut rng)
+        assert water.throws.len() <= MAX_THROWS
+        for wet in water.wet { assert wet.age < WET_FRAMES }
+    }
+    assert !water.wet.is_empty()
+    for wet in water.wet { assert wet.spot.y >= 25 }
+    for cell in placed_water(water, SONGKRAN_PANE) { assert cell.y >= 3 }
+    step_songkran(mut water, date_of(2027, 4, 14), SONGKRAN_PANE, 25, mut rng)
+    assert water.wet.is_empty() && water.throws.len() <= 1
+}

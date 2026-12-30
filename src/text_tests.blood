@@ -1,0 +1,11 @@
+namespace weathrz.text
+
+test "english is the only language and the default" {
+    assert parse_language("") is .Ok(.En)
+    assert parse_language(" EN ") is .Ok(.En)
+    assert parse_language("id") is .Err(why) && why.contains("not available yet")
+}
+
+test "every condition has an english name" {
+    for entry in weathrz.weather.CONDITIONS { assert !condition(entry.0).is_empty() }
+}

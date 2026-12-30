@@ -1,0 +1,108 @@
+/// The art files: a credit on lines that start with `#`, then one picture or several.
+namespace weathrz.animation
+
+/// The poses of one picture, each a list of rows, with the mask of each pose when it has one.
+@derive(Eq)
+pub struct Drawing {
+    pub frames: Vec<Vec<str>>
+    pub masks: Vec<Vec<str>> = []
+}
+
+/// A character of a drawing, counted from its top left corner. `letter` is its mask, or blank.
+@derive(Copy, Eq, Show)
+pub struct ArtCell { pub dx: u16, pub dy: u16, pub ch: u32, pub letter: u32 }
+
+pub fn rows_width(rows: [str]) -> u64 {
+    let widest: u64 = 0
+    for row in rows { widest = std.num.max(widest, weathrz.util.width(row)) }
+    widest
+}
+
+pub fn Drawing.width(d: Drawing) -> u64 {
+    let widest: u64 = 0
+    for frame in d.frames { widest = std.num.max(widest, rows_width(frame)) }
+    widest
+}
+
+pub fn Drawing.height(d: Drawing) -> u64 {
+    let tallest: u64 = 0
+    for frame in d.frames { tallest = std.num.max(tallest, frame.len()) }
+    tallest
+}
+
+/// Everything drawn in `rows`, blanks left out, from the top row down.
+pub fn art_cells(rows: [str], mask: [str]) -> Vec<ArtCell> {
+    let out: Vec<ArtCell> = []
+    for y in 0..rows.len() {
+        let letters: Vec<u32> = if y < mask.len() { weathrz.util.chars(mask[y]) } else { [] }
+        let x: u64 = 0
+        for ch: u32 in rows[y].chars() {
+            if ch != ' ' {
+                let letter: u32 = if x < letters.len() { letters[x] } else { ' ' }
+                out.push(ArtCell { dx: x.to_u16(), dy: y.to_u16(), ch, letter })
+            }
+            x += 1
+        }
+    }
+    out
+}
+
+/// The pictures in a file, split at the lines that are just `divider`.
+priv fn art_blocks(text: str, divider: str) -> Vec<Vec<str>> {
+    let blocks: Vec<Vec<str>> = []
+    let block: Vec<str> = []
+    for line in text.lines() {
+        if line.starts_with("#") { continue }
+        let row = line.trim_end()
+        if row == divider {
+            blocks.push(std.mem.replace(mut block, []))
+        } else {
+            block.push(move row)
+        }
+    }
+    blocks.push(move block)
+    blocks
+}
+
+/// Cuts away the margin that is blank in every block, so poses stay aligned with each other.
+priv fn crop_together(blocks: [Vec<str>]) -> Vec<Vec<str>> {
+    let first = std.u64.MAX
+    let last: u64 = 0
+    let indent = std.u64.MAX
+    for block in blocks {
+        for y in 0..block.len() {
+            if block[y].is_empty() { continue }
+            first = std.num.min(first, y)
+            last = std.num.max(last, y + 1)
+            indent = std.num.min(indent, block[y].len() - block[y].trim_start_view().len())
+        }
+    }
+    let out: Vec<Vec<str>> = []
+    for block in blocks {
+        let rows: Vec<str> = []
+        for y in first..last {
+            let blank = y >= block.len() || block[y].is_empty()
+            rows.push(if blank { "" } else { block[y][indent..].clone() })
+        }
+        out.push(move rows)
+    }
+    out
+}
+
+/// Separate pictures, divided by `%`, each cut to its own edges.
+pub fn parse_pictures(text: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    for block in move art_blocks(text, "%") {
+        for picture in move crop_together([move block]) {
+            if !picture.is_empty() { out.push(move picture) }
+        }
+    }
+    out
+}
+
+/// The poses of one picture, divided by `---`.
+pub fn parse_frames(text: str) -> Vec<Vec<str>> { crop_together(art_blocks(text, "---")) }
+
+pub fn Drawing.parse(art: str, mask: str) -> Drawing {
+    Drawing { frames: parse_frames(art), masks: parse_frames(mask) }
+}

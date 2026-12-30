@@ -1,0 +1,83 @@
+/// What the holiday systems share: pictures as cells, each with the letter of its palette colour.
+namespace weathrz.animation
+
+/// How long a holiday's eve lasts: from six in the evening to midnight.
+const EVE_MS: i64 = 6 * weathrz.time.HOUR
+const EVE_STARTS_AT: u32 = 18
+
+/// One character of a picture, counted from its top left corner.
+@derive(Copy, Eq, Show)
+struct HolidayCell {
+    dx: i32
+    dy: i32
+    ch: u32
+    letter: u32
+    /// The colour letters of the upper and the lower half, for a cell that shows two stripes.
+    halves: Option<(u32, u32)> = Option<(u32, u32)>.None
+}
+
+/// One character at its place in the pane.
+@derive(Copy, Eq, Show)
+struct Placed {
+    x: u16
+    y: u16
+    ch: u32
+    letter: u32
+    halves: Option<(u32, u32)>
+}
+
+/// The drawn characters of `art`; `mask` has a colour letter in the place of each.
+priv fn holiday_cells(art: str, mask: str) -> Vec<HolidayCell> {
+    let art_rows = art.lines()
+    let mask_rows = mask.lines()
+    let out: Vec<HolidayCell> = []
+    for dy in 0..std.num.min(art_rows.len(), mask_rows.len()) {
+        let chars = weathrz.util.chars(art_rows[dy])
+        let letters = weathrz.util.chars(mask_rows[dy])
+        for dx in 0..std.num.min(chars.len(), letters.len()) {
+            if chars[dx] == ' ' { continue }
+            out.push(HolidayCell { dx: dx.to_i32(), dy: dy.to_i32(), ch: chars[dx], letter: letters[dx] })
+        }
+    }
+    out
+}
+
+/// Adds a picture's cell, if the pane has room for it where the picture's corner is at (`left`, `top`).
+priv fn push_cell(mut out: Vec<Placed>, cell: HolidayCell, left: i32, top: i32, size: Size) {
+    let x = left + cell.dx
+    let y = top + cell.dy
+    if x >= 0 && y >= 0 && x < size.width.to_i32() && y < size.height.to_i32() {
+        out.push(Placed { x: x.to_u16(), y: y.to_u16(), ch: cell.ch, letter: cell.letter, halves: cell.halves })
+    }
+}
+
+/// Adds a single character, if it is inside the pane.
+priv fn push_placed(mut out: Vec<Placed>, x: i32, y: i32, ch: u32, letter: u32, size: Size) {
+    push_cell(mut out, HolidayCell { dx: 0, dy: 0, ch, letter }, x, y, size)
+}
+
+/// The palette colour for a mask letter, or the plain text colour.
+priv fn holiday_ink(letter: u32, palette: [weathrz.render.Color; 15]) -> weathrz.render.Color {
+    mask_color(letter, palette) ?? palette[0]
+}
+
+priv fn draw_placed(mut r: weathrz.render.Renderer, cells: [Placed], palette: [weathrz.render.Color; 15]) {
+    for cell in cells { r.render_char(cell.x, cell.y, cell.ch, holiday_ink(cell.letter, palette)) }
+}
+
+priv fn draw_placed_in_front(mut r: weathrz.render.Renderer, cells: [Placed], palette: [weathrz.render.Color; 15]) {
+    for cell in cells { r.render_char_in_front(cell.x, cell.y, cell.ch, holiday_ink(cell.letter, palette)) }
+}
+
+priv fn rain_or_snow_falls(sky: weathrz.weather.WeatherConditions) -> bool {
+    sky.is_raining || sky.is_thunderstorm || sky.is_snowing
+}
+
+/// The hour a look's holiday began at.
+priv fn started_at_hour(events: weathrz.events.ActiveEvents, since: i64) -> u32 { events.now.plus(-since).hour() }
+
+/// How much of the wind blows toward the east, -1 to 1.
+priv fn blows_east(wind: Wind) -> f32 { -weathrz.libm.sin(wind.direction_deg * (std.f32.PI / 180.0)) }
+
+/// The left edge of the house, which may be off the pane.
+priv fn house_left(door: weathrz.scene.DoorAnchor) -> i32 { door.x.to_i32() - weathrz.scene.DOOR_X_OFFSET.to_i32() }

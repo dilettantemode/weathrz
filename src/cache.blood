@@ -1,0 +1,142 @@
+/// Readings and places kept between runs, one small JSON file each in the user's cache folder.
+/// A file that is missing, old or unreadable counts as nothing saved, and failing to save is
+/// never an error: the app works the same without a cache, only slower.
+namespace weathrz.cache
+
+const PLACE_FRESH_SECS: u64 = 86_400
+const WEATHER_FRESH_SECS: u64 = 300
+const LAST_READING_SECS: u64 = 48 * 3600
+const LOCATION_FILE: str = "location.json"
+
+@derive(std.Json)
+priv struct SavedLocation {
+    location: weathrz.geolocation.GeoLocation
+    cached_at: u64
+}
+
+@derive(std.Json)
+priv struct SavedCity {
+    city_name: str
+    cached_at: u64
+    location_key: str
+    language: str
+}
+
+@derive(std.Json)
+priv struct SavedWeather {
+    data: weathrz.weather.WeatherData
+    cached_at: u64
+    location_key: str
+    provider: weathrz.weather.Provider
+}
+
+/// The system's folder for caches: `xdg` counts only when absolute, and only off macOS.
+priv fn cache_base(os: std.os.Os, xdg: Option<str>, home: Option<str>) -> Option<str> {
+    if os is .MacOs { return .Some(std.path.join(home?, "Library/Caches")) }
+    if xdg is .Some(dir) && dir.starts_with("/") { return .Some(dir.clone()) }
+    .Some(std.path.join(home?, ".cache"))
+}
+
+priv fn cache_dir() -> Option<str> needs { std.sys.Env } {
+    let base = cache_base(std.os.target(), std.sys.Env.var("XDG_CACHE_HOME"), std.sys.Env.var_non_empty("HOME"))
+    .Some(std.path.join(base?, "weathrz"))
+}
+
+/// The saved value in the cache file `name`.
+pub fn load<T: std.Json>(name: str) -> Option<T> needs { std.sys.Fs, std.sys.Env } {
+    let path = std.path.join(cache_dir()?, name)
+    let text = (try std.sys.Fs.read_text(path)).ok()?
+    (try std.json.decode<T>(text)).ok()
+}
+
+/// Replaces the cache file `name` in one step, so a reader never sees half of it.
+pub fn save<T: std.Json>(name: str, value: T) needs { std.sys.Fs, std.sys.Env } {
+    let .Some(dir) = cache_dir() else { return }
+    let _ = try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(std.path.join(dir, name), std.json.encode(value))?
+    }
+}
+
+priv fn now_secs() -> u64 needs { std.sys.Clock } { weathrz.time.Utc.now().seconds().to_u64() }
+
+/// Two decimals: places about a kilometre apart share their files.
+pub fn location_key(latitude: f64, longitude: f64) -> str {
+    "${weathrz.util.fixed(latitude, 2)},${weathrz.util.fixed(longitude, 2)}"
+}
+
+priv fn city_file(latitude: f64, longitude: f64, language: str) -> str {
+    "geocode_${location_key(latitude, longitude)}_$language.json"
+}
+
+priv fn weather_file(latitude: f64, longitude: f64, provider: weathrz.weather.Provider) -> str {
+    let service = match provider { .OpenMeteo => "OpenMeteo", .MetOffice => "MetOffice" }
+    "weather_${location_key(latitude, longitude)}_$service.json"
+}
+
+/// Where the network last said the user is, for a day.
+pub fn load_location() -> Option<weathrz.geolocation.GeoLocation>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock }
+{
+    let saved = load<SavedLocation>(LOCATION_FILE)?
+    if weathrz.util.less64(now_secs(), saved.cached_at) >= PLACE_FRESH_SECS { return .None }
+    .Some(saved.location)
+}
+
+pub fn save_location(location: weathrz.geolocation.GeoLocation)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock }
+{
+    save(LOCATION_FILE, SavedLocation { location: location.clone(), cached_at: now_secs() })
+}
+
+/// The name of the town at a place, for a day.
+pub fn load_city(latitude: f64, longitude: f64, language: str) -> Option<str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock }
+{
+    let saved = load<SavedCity>(city_file(latitude, longitude, language))?
+    if weathrz.util.less64(now_secs(), saved.cached_at) >= PLACE_FRESH_SECS { return .None }
+    .Some(saved.city_name)
+}
+
+pub fn save_city(city: str, latitude: f64, longitude: f64, language: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock }
+{
+    save(city_file(latitude, longitude, language), SavedCity {
+        city_name: city.clone(),
+        cached_at: now_secs(),
+        location_key: location_key(latitude, longitude),
+        language: language.clone(),
+    })
+}
+
+/// The last reading for a place and its age in seconds, for two days.
+pub fn last_weather(latitude: f64, longitude: f64, provider: weathrz.weather.Provider)
+    -> Option<(weathrz.weather.WeatherData, u64)>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock }
+{
+    let saved = load<SavedWeather>(weather_file(latitude, longitude, provider))?
+    let age = weathrz.util.less64(now_secs(), saved.cached_at)
+    if age > LAST_READING_SECS { return .None }
+    .Some((saved.data, age))
+}
+
+/// The last reading for a place, while it is recent enough to stand in for a new one.
+pub fn fresh_weather(latitude: f64, longitude: f64, provider: weathrz.weather.Provider)
+    -> Option<weathrz.weather.WeatherData>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock }
+{
+    let last = last_weather(latitude, longitude, provider)?
+    if last.1 >= WEATHER_FRESH_SECS { return .None }
+    .Some(last.0)
+}
+
+pub fn save_weather(
+    data: weathrz.weather.WeatherData, latitude: f64, longitude: f64, provider: weathrz.weather.Provider,
+) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    save(weather_file(latitude, longitude, provider), SavedWeather {
+        data: data.clone(),
+        cached_at: now_secs(),
+        location_key: location_key(latitude, longitude),
+        provider,
+    })
+}

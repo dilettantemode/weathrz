@@ -1,0 +1,40 @@
+namespace weathrz.rng
+
+/// `StdRng` of the Rust library `rand` 0.10: every kind of draw, 400 rounds a seed, as one FNV-1a hash of the text.
+const REFERENCE: [(u64, u64); 5] = [
+    (0, 0x323bce128136b65c),
+    (1, 0x61e114b28631244a),
+    (7, 0x6a25611c6b7ac405),
+    (42, 0xd6886102b9794830),
+    (0xdead_beef_cafe, 0xe449ac2576e070c8),
+]
+
+@overflow(wrap)
+priv fn hashed(h: u64, text: str) -> u64 {
+    let out = h
+    for i in 0..text.len() { out = (out ^ text.byte(i).to_u64()) * 0x100000001b3 }
+    out
+}
+
+test "a seed replays the reference generator draw for draw" {
+    for (seed, expected) in REFERENCE {
+        let r = Rng.from_seed(seed)
+        let h: u64 = 0xcbf29ce484222325
+        for _ in 0..400 {
+            let a = r.next_u32()
+            let b = r.next_u64()
+            let c = r.unit().to_bits()
+            let d = r.next_u16()
+            let e = r.flip()
+            let f = r.chance(0.3)
+            let g = r.pick_u16(3, 76)
+            let i = r.pick(0, 12)
+            let j = r.pick_i32(-5, 9)
+            let k = r.span(0.25, 3.5).to_bits()
+            let l = r.pick_u64(10, 1_000_000_000_000)
+            let m = r.span_f64(0.0, 1.0).to_bits()
+            h = hashed(h, "$a $b $c $d $e $f $g $i $j $k $l $m\n")
+        }
+        assert h == expected
+    }
+}

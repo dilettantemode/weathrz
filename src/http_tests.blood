@@ -1,0 +1,64 @@
+namespace weathrz.http
+
+test "the request is written as a quoted curl config" {
+    let req = Request.get("https://example.com/a?b=1").with_header("apikey", "s\"e\\c").with_timeouts(3, 5)
+    let text = curl_config(req)?
+    assert text.contains("url = \"https://example.com/a?b=1\"\n")
+    assert text.contains("header = \"apikey: s\\\"e\\\\c\"\n")
+    assert text.contains("connect-timeout = 3\nmax-time = 5\n")
+}
+
+test "a line break cannot smuggle in another curl option" {
+    let bad = Request.get("https://example.com/\noutput = \"/tmp/x\"")
+    assert try { curl_config(bad)? } is .Err(.Rejected(_))
+    let header = Request.get("https://example.com/").with_header("a", "b\r\nc: d")
+    assert try { curl_config(header)? } is .Err(.Rejected(_))
+}
+
+test "plain http and files are refused" {
+    for url in ["http://example.com/", "file:///etc/passwd", "ftp://example.com"] {
+        assert try { curl_config(Request.get(url))? } is .Err(.Rejected(_))
+    }
+}
+
+test "the status is read off the end of the body" {
+    let r = split_status("{\"ok\":true}404")?
+    assert r.status == 404
+    assert r.body == "{\"ok\":true}"
+    assert !r.is_success()
+    assert split_status("200")?.body == ""
+    assert try { split_status("20")? } is .Err(_)
+}
+
+test "curl exit codes become readable failures" {
+    assert curl_failure(6, "") == .Dns
+    assert curl_failure(7, "") == .Refused
+    assert curl_failure(28, "") == .Timeout
+    assert curl_failure(60, "bad certificate\n") == .Other("bad certificate")
+}
+
+test "canned replies answer by part of the url" {
+    provide { Http.Canned([("/forecast", 200, "{}")]) } {
+        assert Http.fetch(Request.get("https://api.example.com/v1/forecast?x=1"))?.body == "{}"
+        assert try { Http.fetch(Request.get("https://example.com/other"))? } is .Err(.Refused)
+    }
+}
+
+test "only a good status has a body worth reading" {
+    provide { Http.Canned([("/good", 204, "body"), ("/bad", 503, "oops")]) } {
+        assert fetch_ok(Request.get("https://example.com/good"))? == "body"
+        assert try { fetch_ok(Request.get("https://example.com/bad"))? }
+            == .Err(.Http { url: "https://example.com/bad", status: 503 })
+        assert try { fetch_ok(Request.get("https://example.com/none"))? } == .Err(.Refused("https://example.com/none"))
+    }
+}
+
+@tag("live")
+@skip("needs the network")
+test "every service answers over https" {
+    provide { std.sys.Host, Http.Curl } {
+        assert Http.fetch(Request.get("https://api.open-meteo.com/v1/forecast?latitude=1&longitude=1&current=temperature_2m"))?.is_success()
+        assert Http.fetch(Request.get("https://data.hub.api.metoffice.gov.uk/sitespecific/v0/point/hourly?latitude=51&longitude=0"))?.status == 401
+        assert Http.fetch(Request.get("https://aa.usno.navy.mil/api/rstt/oneday?date=2026-12-30&coords=51,0"))?.is_success()
+    }
+}

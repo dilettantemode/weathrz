@@ -1,0 +1,137 @@
+namespace weathrz.details
+
+priv fn reading() -> weathrz.weather.WeatherData {
+    let outlook: Vec<weathrz.weather.HourPoint> = []
+    for hour in 14..23u8 {
+        outlook.push(weathrz.weather.HourPoint {
+            time: "2026-10-23T$hour:00",
+            probability: .Some(hour * 3),
+            code: if hour < 18 { 80 } else { 2 },
+            precipitation: if hour < 18 { 0.8 } else { 0.0 },
+        })
+    }
+    weathrz.weather.WeatherData {
+        condition: .RainShowers,
+        temperature: 24.0,
+        precipitation: 0.4,
+        wind_speed: 10.0 / 3.6,
+        wind_direction: 225.0,
+        sun: weathrz.weather.CelestialEvents {
+            rise: .Some(weathrz.time.Tod.of(5, 48)), set: .Some(weathrz.time.Tod.of(17, 52)),
+        },
+        moon_phase: .Some(0.37),
+        humidity: .Some(81.0),
+        timestamp: "2026-10-23T14:20",
+        feels_like: .Some(27.0),
+        uv_index: .Some(6.2),
+        outlook,
+    }
+}
+
+priv fn october(hour: u32, minute: u32) -> weathrz.time.Civil {
+    weathrz.time.Civil.of(2026, 10, 23, hour, minute)
+}
+
+priv fn lines(facts: Facts) -> Vec<str> { rows(facts).map { row => "${row.0}|${row.1}" } }
+
+test "the card reads the whole reading" {
+    let weather = reading()
+    let card = lines(Facts {
+        weather,
+        units: weathrz.weather.METRIC,
+        aqi: .Some(90),
+        sun: .Some(weathrz.astro.SunSky {
+            elevation_deg: 52.4, azimuth_deg: 300.0, noon_elevation_deg: 80.0, day_progress: .Some(0.7),
+        }),
+        sun_times: provider_times(weather.sun),
+        moon_phase: weather.moon_phase,
+        now: october(14, 20),
+    })
+    assert card.slice(0, 8) == [
+        "Now|Rain Showers · 24.0°C (feels 27°)",
+        "Wind|10.0 km/h from the SW",
+        "Humidity|81%",
+        "UV|6 · high",
+        "Air|AQI 90 · moderate",
+        "Sun|rise 05:48 · set 17:52 · 12 h 04 m of daylight",
+        "|now 52° up in the NW",
+        "Moon|waxing gibbous · 84% lit",
+    ]
+    assert card[9] == "Next hours|"
+    assert card[10] == "14:00|Rain Showers · 45% · 0.8 mm"
+    assert card.len() == 10 + HOURS_SHOWN
+    assert card[card.len() - 1] == "19:00|Partly Cloudy · 60%"
+}
+
+test "imperial units and missing facts drop rows, not the card" {
+    let weather = reading()
+    weather.sun = weathrz.weather.CelestialEvents { is_day: false }
+    weather.humidity = .None
+    weather.outlook = []
+    let card = lines(Facts {
+        weather,
+        units: weathrz.weather.IMPERIAL,
+        aqi: .None,
+        sun: .None,
+        sun_times: .None,
+        moon_phase: .None,
+        now: october(14, 20),
+    })
+    assert card == ["Now|Rain Showers · 75.2°F (feels 81°)", "Wind|6.2 mph from the SW"]
+}
+
+priv fn risen(times: Option<SunTimes>) -> SunTimes {
+    let midnight = weathrz.time.Tod { secs: 0 }
+    assert times is .Some(_)
+    times ?? SunTimes { rise: midnight, set: midnight, daylight_minutes: 0 }
+}
+
+test "without the provider's times the sun is worked out for the place" {
+    let now = october(12, 0)
+    let times = risen(sun_times(-6.2088, 106.8456, now, now.to_utc(7 * 3600)))
+    let rise = times.rise.secs / 60
+    let set = times.set.secs / 60
+    assert rise >= 5 * 60 + 20 && rise < 5 * 60 + 45
+    assert set >= 17 * 60 + 35 && set < 18 * 60
+    let winter = weathrz.time.Civil.of(2026, 12, 21, 12, 0)
+    assert sun_times(78.2, 15.6, winter, winter.to_utc(3600)) == .None
+}
+
+test "clocks read a moment apart give the same sun times" {
+    let now = october(12, 0)
+    for hours in [7i64, -7] {
+        let utc = now.to_utc(hours * 3600)
+        let exact = sun_times(-6.2088, 106.8456, now, utc)
+        assert exact is .Some(_)
+        assert sun_times(-6.2088, 106.8456, now.plus(-1), utc) == exact
+        assert sun_times(-6.2088, 106.8456, now.plus(1), utc) == exact
+    }
+}
+
+test "a reading in another zone keeps its own clock" {
+    let weather = reading()
+    weather.sun = weathrz.weather.CelestialEvents { utc_offset_secs: .Some(7 * 3600) }
+    let london = october(8, 20)
+    let utc = london.to_utc(3600)
+    assert local_now(weather, london, utc) == october(14, 20)
+    let times = risen(provider_or_computed(weather, -6.2088, 106.8456, london, utc))
+    assert times.rise.hour() == 5
+    assert times.set.hour() == 17
+    let hours = hours_ahead(weather, local_now(weather, london, utc))
+    assert hours[0].start == october(14, 0)
+    assert local_now(reading(), london, utc) == london
+}
+
+test "the words for wind, moon and UV" {
+    assert compass(0.0) == "N"
+    assert compass(359.0) == "N"
+    assert compass(22.6) == "NE"
+    assert compass(-90.0) == "W"
+    assert moon_name(0.0) == "new moon"
+    assert moon_name(0.5) == "full moon"
+    assert moon_name(0.76) == "last quarter"
+    assert moon_name(0.9) == "waning crescent"
+    assert (moon_lit(0.5) - 1.0).abs() < 1.0e-9
+    assert uv_band(2.4) == "low"
+    assert uv_band(10.6) == "extreme"
+}

@@ -1,0 +1,330 @@
+/// Everything that can cross the sky, and what each one needs before it takes off.
+namespace weathrz.animation
+
+pub const WITCH_ID: str = "witch"
+pub const SLEIGH_ID: str = "sleigh"
+
+@derive(Copy, Eq, Show)
+pub enum FlyerPace { Slow, Normal, Fast }
+
+/// The slowest and the fastest columns per frame.
+pub fn FlyerPace.speeds(p: FlyerPace) -> (f32, f32) {
+    match p { .Slow => (0.1, 0.2), .Normal => (0.3, 0.5), .Fast => (0.8, 1.2) }
+}
+
+pub fn FlyerPace.label(p: FlyerPace) -> str {
+    match p { .Slow => "slow", .Normal => "normal", .Fast => "fast" }
+}
+
+@derive(Copy, Eq, Show)
+pub enum FlyerHours { Any, CalmDay, Day, Night, MoonNight, HalloweenNight, ChristmasEveNight }
+
+pub fn FlyerHours.label(h: FlyerHours) -> str {
+    match h {
+        .Any => "any time"
+        .CalmDay => "calm days"
+        .Day => "by day"
+        .Night => "at night"
+        .MoonNight => "moonlit nights"
+        .HalloweenNight => "Halloween nights"
+        .ChristmasEveNight => "Christmas Eve night"
+    }
+}
+
+/// Where a flyer's colours come from: the theme's shades for aircraft or witches, or its own mask.
+@derive(Copy, Eq, Show)
+pub enum FlyerInk { Airplane, Witch, Mask }
+
+/// `Seasonal` flyers come on their own nights and cannot be picked in the settings.
+@derive(Copy, Eq, Show)
+pub enum FlyerKind { Aircraft, Seasonal, Character }
+
+/// How to make the direction that is not drawn.
+@derive(Copy, Eq, Show)
+pub enum FlyerFill { None, Same, Mirror }
+
+/// `right`, `left` and `mask` are art files; an empty one means there is none.
+pub struct FlyerDef {
+    pub id: str
+    pub credit: str
+    pub right: str = ""
+    pub left: str = ""
+    pub mask: str = ""
+    pub fill: FlyerFill = FlyerFill.None
+    pub pace: FlyerPace = FlyerPace.Normal
+    pub hours: FlyerHours = FlyerHours.Any
+    pub ink: FlyerInk = FlyerInk.Airplane
+    pub kind: FlyerKind = FlyerKind.Aircraft
+}
+
+pub const FLYERS: [FlyerDef; 26] = [
+    FlyerDef {
+        id: "plane", credit: "P1 + P9, jgs",
+        right: weathrz.assets.FLYERS_PLANE_RIGHT,
+        left: weathrz.assets.FLYERS_PLANE_LEFT,
+    },
+    FlyerDef {
+        id: "prop", credit: "P10, dew",
+        right: weathrz.assets.FLYERS_PROP_RIGHT,
+        fill: FlyerFill.Mirror,
+    },
+    FlyerDef {
+        id: "tiny-plane", credit: "P8 tiny airplane, jgs",
+        right: weathrz.assets.FLYERS_TINY_PLANE_RIGHT,
+        hours: FlyerHours.Day,
+    },
+    FlyerDef {
+        id: "mini-plane", credit: "P11, wkm",
+        right: weathrz.assets.FLYERS_MINI_PLANE_RIGHT,
+        fill: FlyerFill.Mirror, hours: FlyerHours.Day,
+    },
+    FlyerDef {
+        id: "trijet", credit: "P12 three-engine jet, kh",
+        left: weathrz.assets.FLYERS_TRIJET_LEFT,
+    },
+    FlyerDef {
+        id: "banner", credit: "P13 banner plane, unknown",
+        left: weathrz.assets.FLYERS_BANNER_LEFT,
+        hours: FlyerHours.Day,
+    },
+    FlyerDef {
+        id: "biplane", credit: "P14, Paulo Santos",
+        left: weathrz.assets.FLYERS_BIPLANE_LEFT,
+        fill: FlyerFill.Mirror, hours: FlyerHours.Day,
+    },
+    FlyerDef {
+        id: "airliner", credit: "P16, Roland",
+        right: weathrz.assets.FLYERS_AIRLINER_RIGHT,
+    },
+    FlyerDef {
+        id: "fighter", credit: "P17 fighter jet, Billcow168",
+        right: weathrz.assets.FLYERS_FIGHTER_RIGHT,
+        fill: FlyerFill.Mirror, pace: FlyerPace.Fast,
+    },
+    FlyerDef {
+        id: "heli", credit: "P18, Rob Logan",
+        right: weathrz.assets.FLYERS_HELI_RIGHT,
+    },
+    FlyerDef {
+        id: "heli-59", credit: "P19, pr59",
+        right: weathrz.assets.FLYERS_HELI_59_RIGHT,
+    },
+    FlyerDef {
+        id: "heli-tiny", credit: "P22 six tiny helicopters, sl",
+        left: weathrz.assets.FLYERS_HELI_TINY_LEFT,
+    },
+    FlyerDef {
+        id: "blimp", credit: "P4 dirigible, jgs",
+        left: weathrz.assets.FLYERS_BLIMP_LEFT,
+        fill: FlyerFill.Mirror, pace: FlyerPace.Slow, hours: FlyerHours.CalmDay,
+    },
+    FlyerDef {
+        id: "balloon", credit: "P23 hot-air balloon, fsc",
+        right: weathrz.assets.FLYERS_BALLOON,
+        fill: FlyerFill.Same, pace: FlyerPace.Slow, hours: FlyerHours.CalmDay,
+    },
+    FlyerDef {
+        id: "airship", credit: "P24 rigid airship, unknown",
+        left: weathrz.assets.FLYERS_AIRSHIP_LEFT,
+        fill: FlyerFill.Mirror, pace: FlyerPace.Slow, hours: FlyerHours.CalmDay,
+    },
+    FlyerDef {
+        id: WITCH_ID, credit: "W1 small witches, jgs",
+        right: weathrz.assets.FLYERS_WITCH_RIGHT,
+        left: weathrz.assets.FLYERS_WITCH_LEFT,
+        hours: FlyerHours.HalloweenNight, ink: FlyerInk.Witch, kind: FlyerKind.Seasonal,
+    },
+    FlyerDef {
+        id: SLEIGH_ID, credit: "sleigh and reindeer, jgs",
+        left: weathrz.assets.FLYERS_SLEIGH_LEFT,
+        mask: weathrz.assets.FLYERS_SLEIGH_LEFT_MASK,
+        fill: FlyerFill.Mirror, hours: FlyerHours.ChristmasEveNight,
+        ink: FlyerInk.Mask, kind: FlyerKind.Seasonal,
+    },
+    FlyerDef {
+        id: "caped-hero", credit: "drawn for weathrz",
+        right: weathrz.assets.CHARACTERS_CAPED_HERO,
+        mask: weathrz.assets.CHARACTERS_CAPED_HERO_MASK,
+        pace: FlyerPace.Fast,
+        ink: FlyerInk.Mask, kind: FlyerKind.Character,
+    },
+    FlyerDef {
+        id: "ufo", credit: "U1 spaceship, jgs",
+        right: weathrz.assets.CHARACTERS_UFO,
+        mask: weathrz.assets.CHARACTERS_UFO_MASK,
+        fill: FlyerFill.Mirror, hours: FlyerHours.Night,
+        ink: FlyerInk.Mask, kind: FlyerKind.Character,
+    },
+    FlyerDef {
+        id: "moon-biker", credit: "drawn for weathrz",
+        right: weathrz.assets.CHARACTERS_MOON_BIKER,
+        mask: weathrz.assets.CHARACTERS_MOON_BIKER_MASK,
+        fill: FlyerFill.Mirror, pace: FlyerPace.Slow, hours: FlyerHours.MoonNight,
+        ink: FlyerInk.Mask, kind: FlyerKind.Character,
+    },
+    FlyerDef {
+        id: "broom-rider", credit: "drawn for weathrz",
+        right: weathrz.assets.CHARACTERS_BROOM_RIDER,
+        mask: weathrz.assets.CHARACTERS_BROOM_RIDER_MASK,
+        fill: FlyerFill.Mirror, hours: FlyerHours.Day,
+        ink: FlyerInk.Mask, kind: FlyerKind.Character,
+    },
+    FlyerDef {
+        id: "fairy", credit: "M2 pixie, ejm",
+        right: weathrz.assets.CHARACTERS_FAIRY,
+        mask: weathrz.assets.CHARACTERS_FAIRY_MASK,
+        fill: FlyerFill.Mirror, pace: FlyerPace.Slow, hours: FlyerHours.Night,
+        ink: FlyerInk.Mask, kind: FlyerKind.Character,
+    },
+    FlyerDef {
+        id: "pterosaur", credit: "drawn for weathrz",
+        right: weathrz.assets.CHARACTERS_PTEROSAUR,
+        mask: weathrz.assets.CHARACTERS_PTEROSAUR_MASK,
+        fill: FlyerFill.Mirror, hours: FlyerHours.Day,
+        ink: FlyerInk.Mask, kind: FlyerKind.Character,
+    },
+    FlyerDef {
+        id: "flying-car", credit: "drawn for weathrz",
+        right: weathrz.assets.CHARACTERS_FLYING_CAR,
+        mask: weathrz.assets.CHARACTERS_FLYING_CAR_MASK,
+        pace: FlyerPace.Fast,
+        ink: FlyerInk.Mask, kind: FlyerKind.Character,
+    },
+    FlyerDef {
+        id: "dragon", credit: "D1 + D2 little dragon, ldb (adapted)",
+        right: weathrz.assets.CHARACTERS_DRAGON,
+        mask: weathrz.assets.CHARACTERS_DRAGON_MASK,
+        hours: FlyerHours.Day,
+        ink: FlyerInk.Mask, kind: FlyerKind.Character,
+    },
+    FlyerDef {
+        id: "long-dragon", credit: "drawn for weathrz",
+        left: weathrz.assets.CHARACTERS_LONG_DRAGON,
+        mask: weathrz.assets.CHARACTERS_LONG_DRAGON_MASK,
+        fill: FlyerFill.Mirror, pace: FlyerPace.Slow, hours: FlyerHours.Night,
+        ink: FlyerInk.Mask, kind: FlyerKind.Character,
+    },
+]
+
+/// A flyer with its art read and turned round, ready to launch. Each side holds one or more looks.
+pub struct FlyerModel {
+    pub def: FlyerDef
+    pub right: Vec<Drawing>
+    pub left: Vec<Drawing>
+}
+
+pub fn FlyerModel.height(m: FlyerModel) -> u64 {
+    let tallest: u64 = 0
+    for look in m.right { tallest = std.num.max(tallest, look.height()) }
+    for look in m.left { tallest = std.num.max(tallest, look.height()) }
+    tallest
+}
+
+pub fn FlyerModel.width(m: FlyerModel) -> u64 {
+    let widest: u64 = 0
+    for look in m.right { widest = std.num.max(widest, look.width()) }
+    for look in m.left { widest = std.num.max(widest, look.width()) }
+    widest
+}
+
+pub fn FlyerModel.directions(m: FlyerModel) -> str {
+    if m.right.is_empty() {
+        if m.left.is_empty() { "none" } else { "left" }
+    } else {
+        if m.left.is_empty() { "right" } else { "both ways" }
+    }
+}
+
+priv fn read_looks(art: str, mask: str) -> Vec<Drawing> {
+    if art == "" { return [] }
+    if mask != "" { return [Drawing.parse(art, mask)] }
+    let looks: Vec<Drawing> = []
+    for picture in move parse_pictures(art) { looks.push(Drawing { frames: [move picture] }) }
+    looks
+}
+
+/// The side that is not drawn, made from the one that is; nothing when the art cannot be turned.
+priv fn other_side(looks: Vec<Drawing>, fill: FlyerFill) -> Vec<Drawing> {
+    if fill == .Same { return looks.clone() }
+    let out: Vec<Drawing> = []
+    if fill == .None { return out }
+    for look in looks {
+        let .Some(turned) = look.mirrored() else { return [] }
+        out.push(move turned)
+    }
+    out
+}
+
+pub fn flyer_models() -> Vec<FlyerModel> {
+    let models: Vec<FlyerModel> = []
+    for def in FLYERS {
+        let right = read_looks(def.right, def.mask)
+        let left = read_looks(def.left, def.mask)
+        if left.is_empty() {
+            left = other_side(right, def.fill)
+        } else if right.is_empty() {
+            right = other_side(left, def.fill)
+        }
+        models.push(FlyerModel { def: def.clone(), right: move right, left: move left })
+    }
+    models
+}
+
+priv fn ids_of(kind: FlyerKind) -> Vec<str> {
+    let ids: Vec<str> = []
+    for def in FLYERS { if def.kind == kind { ids.push(def.id.clone()) } }
+    ids
+}
+
+pub fn aircraft_ids() -> Vec<str> { ids_of(.Aircraft) }
+pub fn character_ids() -> Vec<str> { ids_of(.Character) }
+
+/// Every flyer by id, the ones that only come on their own nights included.
+pub fn flyer_ids() -> Vec<str> {
+    let ids: Vec<str> = []
+    for def in FLYERS { ids.push(def.id.clone()) }
+    ids
+}
+
+pub fn find_flyer(id: str) -> Option<FlyerDef> {
+    for def in FLYERS { if def.id == id { return .Some(def.clone()) } }
+    .None
+}
+
+priv fn padded(text: str, width: u64) -> str {
+    let out = ""
+    std.text.push_pad_end(mut out, text, width, std.text.Char(' '))
+    out
+}
+
+priv fn listing_line(model: FlyerModel, id_width: u64) -> str {
+    let def = model.def
+    let height = ""
+    std.text.push_u64_pad_start(mut height, model.height(), 2, std.text.Char(' '))
+    let size = "${height}x${padded("${model.width()}", 3)}"
+    let hours = padded(def.hours.label(), 16)
+    "${padded(def.id, id_width)}  $size  ${padded(model.directions(), 9)}  ${padded(def.pace.label(), 6)}  $hours  ${def.credit}"
+}
+
+/// What `--list-flyers` prints.
+pub fn flyer_listing() -> str {
+    let models = flyer_models()
+    let id_width: u64 = 0
+    for model in models { id_width = std.num.max(id_width, model.def.id.len()) }
+    let aircraft: Vec<str> = []
+    let characters: Vec<str> = []
+    for model in models {
+        let line = listing_line(model, id_width)
+        if model.def.kind == .Character { characters.push(move line) } else { aircraft.push(move line) }
+    }
+    """
+    Aircraft
+    ${weathrz.util.join(aircraft, "\n")}
+
+    Characters
+    ${weathrz.util.join(characters, "\n")}
+
+    Kite
+    ${padded(KITE_ID, id_width)}  by day in wind of 10 km/h or more, 3-5 min spells  $KITE_CREDIT
+    """
+}

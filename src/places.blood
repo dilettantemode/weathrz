@@ -1,0 +1,215 @@
+/// Finds a place by the name the user typed.
+namespace weathrz.places
+
+const SEARCH_URL: str = "https://geocoding-api.open-meteo.com/v1/search"
+const CANDIDATES: u64 = 10
+const LOCAL_TRIES: u64 = 3
+const SAME_PLACE_DEG: f64 = 1e-4
+
+@derive(Eq, std.Json)
+pub struct Place {
+    pub name: str
+    pub latitude: f64
+    pub longitude: f64
+    pub admin1: Option<str> = Option<str>.None
+    pub admin2: Option<str> = Option<str>.None
+    pub country_code: Option<str> = Option<str>.None
+    pub country: Option<str> = Option<str>.None
+    pub population: Option<u64> = Option<u64>.None
+}
+
+/// What was typed: `Bandung`, `Bandung, ID`, `Bandung, West Java` or `Bandung, West Java, ID`.
+@derive(Eq, Show)
+pub struct Query {
+    pub name: str
+    pub country_code: Option<str>
+    /// A province, county or country name.
+    pub area: Option<str>
+}
+
+@derive(std.Json)
+priv struct SearchReply { results: Vec<Place> = [] }
+
+@derive(std.Json)
+priv struct Remembered {
+    query: str
+    place: Place
+}
+
+/// The language to search in when a region's English name finds nothing. Countries whose
+/// language has the same code as the country are left out.
+const LANGUAGES: [(str, str); 17] = [
+    ("my", "ms"), ("in", "hi"), ("cn", "zh"), ("tw", "zh"), ("jp", "ja"), ("kr", "ko"), ("br", "pt"),
+    ("mx", "es"), ("ar", "es"), ("co", "es"), ("et", "am"), ("bd", "bn"), ("pk", "ur"), ("at", "de"),
+    ("vn", "vi"), ("sa", "ar"), ("eg", "ar"),
+]
+
+/// The areas a place lies in, smallest first.
+priv fn areas(p: Place) -> Vec<str> {
+    let named: Vec<str> = []
+    for area in [p.admin2.clone(), p.admin1.clone(), p.country.clone()] {
+        if area is .Some(name) && !name.is_empty() { named.push(name.clone()) }
+    }
+    named
+}
+
+/// One line of `--locate`: `Bandung  West Java, Indonesia  (-6.9175, 107.6191)`.
+pub fn Place.describe(p: Place) -> str {
+    let around = areas(p).filter { area => area != p.name }
+    let within = if around.is_empty() { "" } else { "  ${weathrz.util.join(around, ", ")}" }
+    "${p.name}$within  (${coordinates(p.latitude, p.longitude)})"
+}
+
+priv fn coordinates(latitude: f64, longitude: f64) -> str {
+    "${weathrz.util.fixed(latitude, 4)}, ${weathrz.util.fixed(longitude, 4)}"
+}
+
+priv fn is_country_code(text: str) -> bool {
+    if text.len() != 2 { return false }
+    for c: u32 in text.lower().chars() { if c < 'a' || c > 'z' { return false } }
+    true
+}
+
+pub fn parse_query(text: str) -> Query {
+    let parts: Vec<str> = []
+    for part in text.split(",") {
+        if !part.trim().is_empty() { parts.push(part.trim()) }
+    }
+    let name = if parts.is_empty() { "" } else { parts[0].clone() }
+    if parts.len() < 2 { return Query { name, country_code: .None, area: .None } }
+    let second = parts[1].clone()
+    if parts.len() > 2 { return Query { name, country_code: .Some(parts[2].upper()), area: .Some(second) } }
+    if is_country_code(second) { return Query { name, country_code: .Some(second.upper()), area: .None } }
+    Query { name, country_code: .None, area: .Some(second) }
+}
+
+/// Reads `latitude, longitude` in degrees.
+pub fn parse_coordinates(text: str) -> Option<(f64, f64)> {
+    let parts = text.split(",")
+    if parts.len() != 2 { return .None }
+    let latitude = (try std.num.parse_f64(parts[0].trim())).ok()?
+    let longitude = (try std.num.parse_f64(parts[1].trim())).ok()?
+    if !(latitude >= -90.0 && latitude <= 90.0 && longitude >= -180.0 && longitude <= 180.0) { return .None }
+    .Some((latitude, longitude))
+}
+
+priv fn mentions(place: Place, area: str) -> bool {
+    let wanted = area.lower()
+    for own in areas(place) { if own.lower().contains(wanted) { return true } }
+    false
+}
+
+priv fn matches(query: Query, place: Place) -> bool {
+    if query.country_code is .Some(code) {
+        let same = place.country_code is .Some(own) && own.lower() == code.lower()
+        if !same { return false }
+    }
+    match query.area { .Some(area) => mentions(place, area), .None => true }
+}
+
+/// The places in the country and region the query names.
+pub fn narrow(query: Query, places: [Place]) -> Vec<Place> {
+    let kept: Vec<Place> = []
+    for place in places { if matches(query, place) { kept.push(place.clone()) } }
+    kept
+}
+
+/// The language spoken in a country, as a code; by default the country's own code.
+pub fn language_for(country_code: str) -> str {
+    let code = country_code.lower()
+    for entry in LANGUAGES { if entry.0 == code { return entry.1.clone() } }
+    code
+}
+
+priv fn search_url(query: Query, language: str) -> str {
+    let url = "$SEARCH_URL?name="
+    std.enc.push_percent(mut url, query.name, .Form)
+    url.push("&count=$CANDIDATES&language=")
+    std.enc.push_percent(mut url, language, .Form)
+    url.push("&format=json")
+    if query.country_code is .Some(code) {
+        url.push("&countryCode=")
+        std.enc.push_percent(mut url, code, .Form)
+    }
+    url
+}
+
+priv fn fetch_places(query: Query, language: str) -> Vec<Place>
+    needs { weathrz.http.Http } fails { weathrz.error.GeolocationError }
+{
+    let req = weathrz.http.Request.get(search_url(query, language)).with_timeouts(5, 10)
+    let body = weathrz.http.fetch_ok(req) catch { e => fail .Unreachable(e) }
+    let reply = std.json.decode<SearchReply>(body) catch { _ => fail .Unreadable("error decoding response body") }
+    reply.results
+}
+
+/// The places a query matches, best first. When a region's English name matches none of them,
+/// the search is made again in the languages of the countries found.
+pub fn search(text: str) -> Vec<Place>
+    needs { weathrz.http.Http } fails { weathrz.error.GeolocationError }
+{
+    let query = parse_query(text)
+    if query.name.is_empty() { return [] }
+    let found = fetch_places(query, "en")?
+    let kept = narrow(query, found)
+    if !kept.is_empty() || query.area is .None { return kept }
+    let tried: Vec<str> = []
+    for place in found {
+        let .Some(code) = place.country_code else { continue }
+        let language = language_for(code)
+        if tried.len() == LOCAL_TRIES || language == "en" || weathrz.util.has(tried, language) { continue }
+        let local = narrow(query, fetch_places(query, language)?)
+        if !local.is_empty() { return in_english(local, found) }
+        tried.push(language)
+    }
+    []
+}
+
+/// Each local place under its English name, where the English search found it too.
+priv fn in_english(local: [Place], english: [Place]) -> Vec<Place> {
+    let named: Vec<Place> = []
+    for place in local {
+        let best = place.clone()
+        for known in english {
+            let near = (known.latitude - place.latitude).abs() < SAME_PLACE_DEG
+                && (known.longitude - place.longitude).abs() < SAME_PLACE_DEG
+            if near {
+                best = known.clone()
+                break
+            }
+        }
+        named.push(best)
+    }
+    named
+}
+
+/// The name of a query's cache file: FNV-1a, so that accents and scripts stay apart.
+@overflow(wrap)
+priv fn cache_key(text: str) -> str {
+    let normal = text.trim().lower()
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for i in 0..normal.len() { hash = (hash ^ normal.byte(i).to_u64()) * 0x0100_0000_01b3 }
+    std.text.fmt_hex_u64(hash, 16)
+}
+
+priv fn cache_file(text: str) -> str { "place_${cache_key(text)}.json" }
+
+/// The place the user means: coordinates as they are, a name looked up once and then remembered.
+/// The error is a sentence for a warning.
+pub fn resolve(text: str) -> Result<Place, str>
+    needs { weathrz.http.Http, std.sys.Fs, std.sys.Env }
+{
+    if parse_coordinates(text) is .Some((latitude, longitude)) {
+        return .Ok(Place { name: coordinates(latitude, longitude), latitude, longitude })
+    }
+    if weathrz.cache.load<Remembered>(cache_file(text)) is .Some(saved) && saved.query == text.trim().lower() {
+        return .Ok(saved.place.clone())
+    }
+    let places = search(text) catch { e => return .Err("could not look up '$text': $e") }
+    if places.is_empty() {
+        return .Err("no place called '$text' (weathrz --locate \"$text\" lists matches)")
+    }
+    let place = places[0].clone()
+    weathrz.cache.save(cache_file(text), Remembered { query: text.trim().lower(), place: place.clone() })
+    .Ok(place)
+}

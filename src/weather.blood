@@ -1,0 +1,243 @@
+/// The weather as the rest of the app sees it, whichever service it came from.
+namespace weathrz.weather
+
+@derive(Copy, Eq, Hash, Show, std.Json)
+@std.Json(rename_all: "snake_case")
+pub enum WeatherCondition {
+    Clear
+    PartlyCloudy
+    Cloudy
+    Overcast
+    Fog
+    Drizzle
+    Rain
+    FreezingRain
+    Snow
+    SnowGrains
+    RainShowers
+    SnowShowers
+    Thunderstorm
+    ThunderstormHail
+}
+
+@derive(Copy, Eq, Show)
+pub enum RainIntensity { Drizzle, Light, Heavy, Storm }
+
+@derive(Copy, Eq, Show)
+pub enum SnowIntensity { Light, Medium, Heavy }
+
+@derive(Copy, Eq, Show)
+pub enum FogIntensity { Light, Medium, Heavy }
+
+/// Every condition with the name `--simulate` takes, in the order help lists them.
+pub const CONDITIONS: [(WeatherCondition, str); 14] = [
+    (WeatherCondition.Clear, "clear"),
+    (WeatherCondition.PartlyCloudy, "partly-cloudy"),
+    (WeatherCondition.Cloudy, "cloudy"),
+    (WeatherCondition.Overcast, "overcast"),
+    (WeatherCondition.Fog, "fog"),
+    (WeatherCondition.Drizzle, "drizzle"),
+    (WeatherCondition.Rain, "rain"),
+    (WeatherCondition.FreezingRain, "freezing-rain"),
+    (WeatherCondition.RainShowers, "rain-showers"),
+    (WeatherCondition.Snow, "snow"),
+    (WeatherCondition.SnowGrains, "snow-grains"),
+    (WeatherCondition.SnowShowers, "snow-showers"),
+    (WeatherCondition.Thunderstorm, "thunderstorm"),
+    (WeatherCondition.ThunderstormHail, "thunderstorm-hail"),
+]
+
+pub fn WeatherCondition.name(c: WeatherCondition) -> str {
+    for entry in CONDITIONS {
+        if entry.0 == c { return entry.1.clone() }
+    }
+    ""
+}
+
+/// Reads a `--simulate` name; `_` and capitals are accepted too.
+pub fn WeatherCondition.parse(text: str) -> Result<WeatherCondition, str> {
+    let name = text.lower().replace("_", "-")
+    for entry in CONDITIONS {
+        if entry.1 == name { return .Ok(entry.0) }
+    }
+    .Err("Unknown weather condition: '$text'")
+}
+
+/// The heading `--help` lists the condition under.
+pub fn WeatherCondition.group(c: WeatherCondition) -> str {
+    match c {
+        .Clear | .PartlyCloudy | .Cloudy | .Overcast => "Clear Skies"
+        .Fog | .Drizzle | .Rain | .FreezingRain | .RainShowers => "Precipitation"
+        .Snow | .SnowGrains | .SnowShowers => "Snow"
+        .Thunderstorm | .ThunderstormHail => "Storms"
+    }
+}
+
+pub fn WeatherCondition.description(c: WeatherCondition) -> str {
+    match c {
+        .Clear => "Clear sunny sky"
+        .PartlyCloudy => "Partial cloud coverage"
+        .Cloudy => "Cloudy sky"
+        .Overcast => "Overcast sky"
+        .Fog => "Foggy conditions"
+        .Drizzle => "Light drizzle"
+        .Rain => "Rain"
+        .FreezingRain => "Freezing rain"
+        .RainShowers => "Rain showers"
+        .Snow => "Snow"
+        .SnowGrains => "Snow grains"
+        .SnowShowers => "Snow showers"
+        .Thunderstorm => "Thunderstorm"
+        .ThunderstormHail => "Thunderstorm with hail"
+    }
+}
+
+pub fn WeatherCondition.rain_intensity(c: WeatherCondition) -> RainIntensity {
+    match c {
+        .Drizzle => .Drizzle
+        .FreezingRain | .Thunderstorm => .Heavy
+        .ThunderstormHail => .Storm
+        _ => .Light
+    }
+}
+
+pub fn WeatherCondition.snow_intensity(c: WeatherCondition) -> SnowIntensity {
+    match c {
+        .SnowShowers => .Medium
+        .Snow => .Heavy
+        _ => .Light
+    }
+}
+
+pub fn WeatherCondition.fog_intensity(c: WeatherCondition) -> FogIntensity {
+    if c is .Fog { .Medium } else { .Light }
+}
+
+pub fn WeatherCondition.is_raining(c: WeatherCondition) -> bool {
+    c is .Drizzle | .Rain | .RainShowers | .FreezingRain | .Thunderstorm | .ThunderstormHail
+}
+pub fn WeatherCondition.is_snowing(c: WeatherCondition) -> bool { c is .Snow | .SnowGrains | .SnowShowers }
+pub fn WeatherCondition.is_thunderstorm(c: WeatherCondition) -> bool { c is .Thunderstorm | .ThunderstormHail }
+pub fn WeatherCondition.is_cloudy(c: WeatherCondition) -> bool { c is .PartlyCloudy | .Cloudy | .Overcast }
+pub fn WeatherCondition.is_foggy(c: WeatherCondition) -> bool { c is .Fog }
+
+@derive(Copy, Eq, Show)
+pub enum TemperatureUnit { Celsius, Fahrenheit }
+
+@derive(Copy, Eq, Show)
+pub enum WindSpeedUnit { Kmh, Ms, Mph, Kn }
+
+@derive(Copy, Eq, Show)
+pub enum PrecipitationUnit { Mm, Inch }
+
+@derive(Copy, Eq, Show)
+pub struct WeatherUnits {
+    pub temperature: TemperatureUnit = TemperatureUnit.Celsius
+    pub wind_speed: WindSpeedUnit = WindSpeedUnit.Kmh
+    pub precipitation: PrecipitationUnit = PrecipitationUnit.Mm
+}
+
+pub const METRIC: WeatherUnits = WeatherUnits {
+    temperature: TemperatureUnit.Celsius, wind_speed: WindSpeedUnit.Kmh, precipitation: PrecipitationUnit.Mm,
+}
+pub const IMPERIAL: WeatherUnits = WeatherUnits {
+    temperature: TemperatureUnit.Fahrenheit, wind_speed: WindSpeedUnit.Mph, precipitation: PrecipitationUnit.Inch,
+}
+
+/// Sun times are local to the place the weather is for.
+@derive(Copy, Eq, std.Json)
+pub struct CelestialEvents {
+    pub is_day: bool = true
+    pub begin_twilight: Option<weathrz.time.Tod> = Option<weathrz.time.Tod>.None
+    pub rise: Option<weathrz.time.Tod> = Option<weathrz.time.Tod>.None
+    pub upper_transit: Option<weathrz.time.Tod> = Option<weathrz.time.Tod>.None
+    pub set: Option<weathrz.time.Tod> = Option<weathrz.time.Tod>.None
+    pub end_twilight: Option<weathrz.time.Tod> = Option<weathrz.time.Tod>.None
+    pub utc_offset_secs: Option<i32> = Option<i32>.None
+}
+
+@derive(Copy, Eq)
+pub struct WeatherConditions {
+    pub is_raining: bool = false
+    pub is_snowing: bool = false
+    pub is_thunderstorm: bool = false
+    pub is_cloudy: bool = false
+    pub is_foggy: bool = false
+    pub is_overcast: bool = false
+    pub sun: CelestialEvents = CelestialEvents {}
+}
+
+pub fn WeatherConditions.veils_the_sky(c: WeatherConditions) -> bool {
+    c.is_raining || c.is_snowing || c.is_thunderstorm || c.is_foggy || c.is_overcast
+}
+
+/// One hour of the forecast.
+@derive(Eq, std.Json)
+pub struct HourPoint {
+    pub time: str
+    pub probability: Option<u8>
+    /// The WMO weather code.
+    pub code: i32
+    pub precipitation: f64
+}
+
+/// A reading in the app's own units: Celsius, metres a second, millimetres.
+@derive(Eq, std.Json)
+pub struct WeatherData {
+    pub condition: WeatherCondition
+    pub temperature: f64
+    pub precipitation: f64
+    pub wind_speed: f64
+    pub wind_direction: f64
+    pub sun: CelestialEvents
+    pub moon_phase: Option<f64> = Option<f64>.None
+    pub humidity: Option<f64> = Option<f64>.None
+    pub timestamp: str = ""
+    pub attribution: str = ""
+    pub feels_like: Option<f64> = Option<f64>.None
+    pub uv_index: Option<f64> = Option<f64>.None
+    pub outlook: Vec<HourPoint> = []
+}
+
+@derive(Copy, Eq)
+pub struct WeatherLocation {
+    pub latitude: f64
+    pub longitude: f64
+    pub elevation: Option<f64> = Option<f64>.None
+}
+
+/// Where the weather comes from.
+@derive(Copy, Eq, Hash, Show, std.Json)
+pub enum Provider { OpenMeteo, MetOffice }
+
+/// Air quality on the US scale, 0 to 500. `fetched_at` is missing for a preview value.
+@derive(Copy, Eq)
+pub struct AirQuality {
+    pub us_aqi: u16
+    pub fetched_at: Option<weathrz.time.Utc> = Option<weathrz.time.Utc>.None
+}
+
+@derive(Copy, Eq, Show)
+pub enum AqiBand { Good, Moderate, Sensitive, Unhealthy, VeryUnhealthy, Hazardous }
+
+const AIR_STALE_AFTER: i64 = 3 * weathrz.time.HOUR
+
+pub fn AqiBand.from_aqi(aqi: u16) -> AqiBand {
+    if aqi <= 50 { .Good
+    } else if aqi <= 100 { .Moderate
+    } else if aqi <= 150 { .Sensitive
+    } else if aqi <= 200 { .Unhealthy
+    } else if aqi <= 300 { .VeryUnhealthy
+    } else { .Hazardous }
+}
+
+/// The band's place in the theme's `aqi` colours.
+pub fn AqiBand.tier(b: AqiBand) -> u64 {
+    match b { .Good => 0, .Moderate => 1, .Sensitive => 2, .Unhealthy => 3, .VeryUnhealthy => 4, .Hazardous => 5 }
+}
+
+pub fn AqiBand.label(b: AqiBand) -> str { weathrz.text.aqi_band(b) }
+
+pub fn AirQuality.is_stale(a: AirQuality, now: weathrz.time.Utc) -> bool {
+    match a.fetched_at { .Some(at) => now.since(at) > AIR_STALE_AFTER, .None => false }
+}

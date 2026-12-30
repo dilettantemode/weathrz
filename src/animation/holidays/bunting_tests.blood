@@ -1,0 +1,8 @@
+namespace weathrz.animation
+
+test "pennants alternate red and white along the eave and the veranda" {
+    let pennants = placed_pennants(Bunting.new().hooks, HOLIDAY_DOOR, HOLIDAY_PANE)
+    assert pennants.len() > 10
+    for i in 1..pennants.len() { assert pennants[i].letter != pennants[i - 1].letter }
+    for pennant in pennants { assert pennant.y < 25 }
+}

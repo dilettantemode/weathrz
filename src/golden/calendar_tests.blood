@@ -1,0 +1,45 @@
+namespace weathrz.golden.calendar
+
+/// The start of the SHA-256 of each table recorded from the original app: those that take no time.
+/// The others (every country's days one by one, sunsets, the whole globe) are for `main` and a diff.
+const PINS: [(str, str); 30] = [
+    ("easter", "542ed99294bc296d"),
+    ("catalogue", "3ac69dd524090acb"),
+    ("next_occurrence", "dc63ec093a8079a4"),
+    ("lunations", "fc7113d7582704eb"),
+    ("sun_reaches", "ba9315ddb534054b"),
+    ("listing/AU", "7257de04b6dd6eb9"),
+    ("listing/BD", "5498b07aef1284c8"),
+    ("listing/BR", "f562fd20ed831f0d"),
+    ("listing/CN", "eab42d0c8e9dc4c3"),
+    ("listing/DE", "b60f9ddef5fd9170"),
+    ("listing/EG", "0def304de814bdaf"),
+    ("listing/ET", "2b302cd015d367b4"),
+    ("listing/FR", "4d68b7ec8e3b380b"),
+    ("listing/GB", "f46a4bfef5a39119"),
+    ("listing/ID", "42c7e13ba2cb6ff1"),
+    ("listing/IN", "2cb365586d748871"),
+    ("listing/JP", "0f992cd481921136"),
+    ("listing/KR", "56b62226aa400a5c"),
+    ("listing/MX", "37f2fd7cfca87b56"),
+    ("listing/MY", "c3b50e412bb98087"),
+    ("listing/NG", "79c9eda3e40428f7"),
+    ("listing/PH", "e6a225adcaafb91e"),
+    ("listing/PK", "03f01dfc0d103429"),
+    ("listing/RU", "4e39064ac96a6857"),
+    ("listing/SG", "966d2883f24a98a6"),
+    ("listing/TH", "205c5fa9cecdb9a9"),
+    ("listing/TR", "6dfc3975e2f2d690"),
+    ("listing/US", "969c434ec0299b2a"),
+    ("listing/VN", "8d3f37768b170f0b"),
+    ("listing/none", "857cd0aa41b85c92"),
+]
+
+test "holidays, Easter and the moon come out as recorded" {
+    let changed: Vec<str> = []
+    for (name, pin) in PINS {
+        let written = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(table(name))))
+        if written[..16] != pin { changed.push(name.clone()) }
+    }
+    assert changed == []
+}

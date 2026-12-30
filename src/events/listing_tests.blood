@@ -1,0 +1,52 @@
+namespace weathrz.events
+
+test "the listing is sorted by date and marks tentative days" {
+    let listing = format_listing(when("2026-10-13T09:00"), EventSettings.in_country("ID"))
+    let lines = listing.split("\n")
+    let first: [str; 8] = [
+        "Holidays for Indonesia (chosen with country), plus the yearly ones:",
+        "",
+        "halloween         2026-10-31 00:00 → 11-01 06:00",
+        "christmas_lights  2026-12-15 00:00 → 12-27 00:00",
+        "christmas         2026-12-24 00:00 → 12-27 00:00",
+        "new_year          2026-12-31 20:00 → 01-02 00:00",
+        "id:isra_mikraj    2027-01-04 18:00 → 01-06 00:00",
+        "id:imlek          2027-02-05 18:00 → 02-21 00:00",
+    ]
+    for i in 0..first.len() { assert lines[i] == first[i] }
+    assert listing.contains("id:ramadan        2027-02-07 18:00 → 03-09 18:00  (tentative)\n")
+    assert listing.contains("id:maulid         2027-08-15 00:00 → 08-16 00:00\n")
+    assert listing.ends_with(
+        "\n\nDates that follow the moon or an announcement are bundled through 2028; moon days are calculated for 20 more years after that. Tentative ones can move a day.\nSources: SKB 3 Menteri 2026 (No. 1497/2/5 of 2025) and 2027 (No. 1205/3/2 of 2026), Kemenag isbat; 2028 estimated from the neo-MABIMS hisab, HKO and the Saka calendar until its SKB; observances: jdih.kemenkoinfra.go.id, detik.com, id.wikisource.org, katadata.co.id, news.detik.com, metrotvnews.com."
+    )
+    let observances = world_days().filter({ def => def.observance && def.country() == .Some("id") }).len()
+    let days_off = home_days().filter({ def => def.belongs_to(.Some("ID")) }).len()
+    let .Some(heading) = lines.find_index({ line => line == weathrz.text.LISTING_OBSERVANCES }) else { assert false; return }
+    for i in heading + 1..heading + 1 + observances { assert lines[i].starts_with("id:") }
+    assert !lines[heading + 1 + observances].starts_with("id:")
+    assert lines.len() == days_off + 5 + 2 + observances
+}
+
+test "the listing marks disabled days" {
+    let off = EventSettings { disabled: [HALLOWEEN, RAMADAN], ..EventSettings.in_country("ID") }
+    let listing = format_listing(when("2026-10-13T09:00"), off)
+    assert listing.contains("\nhalloween         2026-10-31 00:00 → 11-01 06:00  (disabled)\n")
+    assert listing.contains("03-09 18:00  (tentative)  (disabled)\n")
+}
+
+test "without a country only the yearly days are listed" {
+    let listing = format_listing(when("2026-10-13T09:00"), EventSettings.new())
+    assert listing.starts_with("No country's holidays (from your location); only the yearly ones:\n")
+    assert !listing.contains("id:") && !listing.contains("Sources")
+}
+
+test "the listing shows Islamic eves at the real sunset" {
+    let jakarta = in_jakarta()
+    let .Some(place) = jakarta.place else { assert false; return }
+    let sunset = local_sunset(place, when("2027-03-09").date(), jakarta.zone) ?? when("2027-03-09T18:00")
+    let lines = format_listing(when("2027-03-01T12:00"), jakarta).split("\n")
+    let .Some(i) = lines.find_index({ line => line.starts_with(IDULFITRI) }) else { assert false; return }
+    assert lines[i].contains("2027-03-09 ${sunset.tod().hhmm()}")
+    assert !lines[i].contains("2027-03-09 18:00")
+    assert format_listing(when("2027-03-01T12:00"), EventSettings.in_country("ID")).contains("2027-03-09 18:00")
+}

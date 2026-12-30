@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Test and Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+
+      - name: Check
+        run: blood check
+
+      - name: Lint
+        run: blood lint
+
+      - name: Generated files are up to date
+        run: |
+          blood run tools/embed.blood -- --check
+          blood run tools/holidays.blood -- --check
+
+      - name: Test
+        run: blood test --release
+
+      - name: Build
+        run: blood build weathrz.main --release -o weathrz
+
+      - name: Smoke test
+        run: |
+          ./weathrz --version
+          ./weathrz --help
+
+      - name: The terminal is restored after a signal
+        run: WEATHRZ_BIN=$PWD/weathrz blood run weathrz.golden.lifecycle.main
+
+  macos:
+    name: Build on macOS
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+
+      - name: Build
+        run: blood build weathrz.main --release -o weathrz
+
+      - name: Smoke test
+        run: ./weathrz --version

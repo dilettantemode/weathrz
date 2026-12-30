@@ -1,0 +1,102 @@
+namespace weathrz.geolocation
+
+priv fn ipinfo(status: u64, body: str) -> Vec<(str, u64, str)> { [("ipinfo.io", status, body.clone())] }
+
+test "the place of an IP address is read and remembered for a day" {
+    provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Clock.Test } {
+        std.sys.Env.Test.set("HOME", "/home/u")
+        let greenwich = GeoLocation { latitude: 51.48, longitude: -0.01, city: .Some("Greenwich") }
+        provide { weathrz.http.Http.Canned(ipinfo(200, "{\"ip\":\"192.0.2.1\",\"city\":\"Greenwich\",\"loc\":\"51.48,-0.01\"}")) } {
+            assert detect_location()? == greenwich
+        }
+        provide { weathrz.http.Http.Canned(ipinfo(200, "{\"loc\":\"1.5,2.5\"}")) } {
+            assert detect_location()? == greenwich
+            assert detect_location_fresh()? == GeoLocation { latitude: 1.5, longitude: 2.5, city: .None }
+            assert detect_location()?.latitude == 1.5
+        }
+    }
+}
+
+test "a dead network is tried three times, waiting longer each time" {
+    provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Clock.Test, weathrz.http.Http.Canned([]) } {
+        assert try { detect_location()? } == .Err(.Unreachable(.Refused(IPINFO_URL.clone())))
+        assert std.sys.Clock.Test.reading() == 1_500_000_000
+    }
+}
+
+test "an answer that makes no sense is not asked for again" {
+    let cases: [(u64, str, weathrz.error.GeolocationError); 5] = [
+        (429, "{}", .Unreachable(.Http { url: "https://ipinfo.io/json", status: 429 })),
+        (200, "nope", .Unreachable(.BadJson("https://ipinfo.io/json"))),
+        (200, "{\"loc\":\"1.5\"}", .Unreadable("Invalid location format from ipinfo.io")),
+        (200, "{\"loc\":\"x,2\"}", .Unreadable("Invalid latitude format")),
+        (200, "{\"loc\":\"1,y\"}", .Unreadable("Invalid longitude format")),
+    ]
+    for entry in cases {
+        provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Clock.Test, weathrz.http.Http.Canned(ipinfo(entry.0, entry.1)) } {
+            assert try { detect_location()? } == .Err(entry.2.clone())
+            assert std.sys.Clock.Test.reading() == 0
+        }
+    }
+}
+
+test "the name lookup says who asks and in which language" {
+    let req = nominatim_request(51.48, -0.01, "de")
+    assert req.url == "https://nominatim.openstreetmap.org/reverse?lat=51.48&lon=-0.01&format=json&zoom=10"
+    assert req.headers == [("User-Agent", "weathrz/2.0.0"), ("Accept-Language", "de")]
+    assert req.connect_secs == 3 && req.timeout_secs == 5
+    assert nominatim_request(51.48, -0.01, "auto").headers == [("User-Agent", "weathrz/2.0.0")]
+}
+
+priv fn named_by(body: str) -> Option<str> {
+    provide { weathrz.http.Http.Canned([("/reverse", 200, body.clone())]) } { ask_nominatim(51.48, 0.0, "en") }
+}
+
+test "a place is named after its city, town or village" {
+    assert named_by("{\"address\":{\"city\":\"A\",\"town\":\"B\",\"village\":\"C\"}}") == .Some("A")
+    assert named_by("{\"address\":{\"town\":\"B\",\"village\":\"C\"}}") == .Some("B")
+    assert named_by("{\"address\":{\"village\":\"C\",\"country\":\"X\"}}") == .Some("C")
+    assert named_by("{\"address\":{\"country\":\"X\"}}") is .None
+    assert named_by("{\"error\":\"Unable to geocode\"}") is .None
+    assert named_by("busy") is .None
+}
+
+test "a place name is looked up once a day" {
+    provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Clock.Test } {
+        std.sys.Env.Test.set("HOME", "/home/u")
+        provide { weathrz.http.Http.Canned([("/reverse", 200, "{\"address\":{\"city\":\"Greenwich\"}}")]) } {
+            assert reverse_geocode(51.48, 0.0, "en") == .Some("Greenwich")
+        }
+        provide { weathrz.http.Http.Canned([]) } {
+            assert reverse_geocode(51.48, 0.0, "en") == .Some("Greenwich")
+            assert reverse_geocode(51.48, 0.0, "fr") is .None
+        }
+    }
+}
+
+test "a cancelled lookup does not sit out its waits" {
+    provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Clock.Live, std.tasks.PoolTasks, weathrz.http.Http.Canned([]) } {
+        let started = std.sys.Clock.now()
+        scope {
+            let asking = fork { let _ = try { detect_location_fresh()? } }
+            std.sys.Clock.sleep(std.time.millis(20))
+            std.tasks.Task.cancel(move asking)
+        }
+        assert std.sys.Clock.now() - started < 1_000_000_000
+    }
+}
+
+@tag("live")
+@skip("needs the network")
+test "Nominatim names a place" {
+    provide { std.sys.Host, weathrz.http.Http.Curl } { assert ask_nominatim(51.48, 0.0, "en") is .Some(_) }
+}
+
+@tag("live")
+@skip("needs the network")
+test "ipinfo answers with a place" {
+    provide { std.sys.Host, weathrz.http.Http.Curl } {
+        let found = ask_ipinfo()?
+        assert found.latitude.abs() <= 90.0 && found.longitude.abs() <= 180.0
+    }
+}

@@ -1,0 +1,398 @@
+namespace weathrz.animation
+
+/// A pane of 110 by 32 with the roof at row 15.
+priv fn plain_sky(is_day: bool) -> SkyNow {
+    SkyNow { width: 110, height: 32, band: SkyBand.below_hud(15), roofline: 15, is_day }
+}
+
+/// The same sky with the roof at `row`.
+priv fn sky_over(row: u16, is_day: bool) -> SkyNow {
+    let band = SkyBand.below_hud(row)
+    SkyNow { band, roofline: band.bottom, ..plain_sky(is_day) }
+}
+
+priv fn halloween_sky(is_day: bool) -> SkyNow { SkyNow { halloween: true, ..plain_sky(is_day) } }
+
+/// Settings that send flights as often as they can be sent.
+priv fn busy_settings() -> FlyerSettings {
+    let settings = FlyerSettings.new()
+    settings.every = .Busy
+    settings
+}
+
+priv fn preview_settings(id: str) -> FlyerSettings {
+    let settings = FlyerSettings.new()
+    settings.preview = .Some(id.clone())
+    settings
+}
+
+/// A character on every flight, from these.
+priv fn only_characters(ids: Vec<str>) -> FlyerSettings {
+    let settings = busy_settings()
+    settings.specials = 1
+    settings.characters = ids.clone()
+    settings
+}
+
+/// Frames until something takes off, which it must within eleven minutes.
+priv fn wait_for_launch(mut flyers: Flyers, sky: SkyNow, mut rng: weathrz.rng.Rng) -> u32 {
+    for frame in 0..20_000u32 {
+        if flyers.flight.is_some() { return frame }
+        advance(mut flyers, sky, "", mut rng)
+    }
+    assert false
+    0
+}
+
+/// Frames until the flight is gone.
+priv fn land(mut flyers: Flyers, sky: SkyNow, mut rng: weathrz.rng.Rng) -> u32 {
+    for frame in 0..20_000u32 {
+        if flyers.flight.is_none() { return frame }
+        advance(mut flyers, sky, "", mut rng)
+    }
+    assert false
+    0
+}
+
+priv fn flying(flyers: Flyers) -> FlyerDef fails { std.NotFound } {
+    let .Some(flight) = flyers.flight else { fail std.NotFound {} }
+    flyers.models[flight.model].def.clone()
+}
+
+priv fn flight_top(flyers: Flyers) -> u16 fails { std.NotFound } {
+    let .Some(flight) = flyers.flight else { fail std.NotFound {} }
+    flight.top
+}
+
+/// The cells that show on the pane, counted from its top left corner.
+priv fn shown_cells(flyers: Flyers, width: u16) -> Vec<ArtCell> {
+    let out: Vec<ArtCell> = []
+    let .Some(flight) = flyers.flight else { return out }
+    for cell in flight.poses[flight.pose()].cells {
+        if flight.column(cell.dx, width) is .Some(x) {
+            out.push(ArtCell { dx: x, dy: flight.top + cell.dy, ch: cell.ch, letter: cell.letter })
+        }
+    }
+    out
+}
+
+test "airplane parts take the airplane's shades" {
+    let shades: [weathrz.render.Color; 5] = [.Ansi(0), .Ansi(1), .Ansi(2), .Ansi(3), .Ansi(4)]
+    assert airplane_color('o', shades) == .Ansi(1)
+    assert airplane_color('O', shades) == .Ansi(1)
+    assert airplane_color('=', shades) == .Ansi(3)
+    for body in weathrz.util.chars("_\\\"~|/") { assert airplane_color(body, shades) == .Ansi(4) }
+}
+
+test "witch parts take the witch's shades" {
+    let shades: [weathrz.render.Color; 3] = [.Ansi(0), .Ansi(1), .Ansi(2)]
+    assert witch_color('{', shades) == .Ansi(0)
+    assert witch_color('=', shades) == .Ansi(1)
+    assert witch_color('<', shades) == .Ansi(2)
+    assert witch_color('>', shades) == .Ansi(2)
+}
+
+test "hours follow the day, the wind and the moon" {
+    assert FlyerHours.Any.allow(false, 50.0, false)
+    assert FlyerHours.CalmDay.allow(true, 10.0, false)
+    assert !FlyerHours.CalmDay.allow(true, 25.0, false)
+    assert !FlyerHours.CalmDay.allow(false, 5.0, false)
+    assert !FlyerHours.HalloweenNight.allow(false, 0.0, false)
+    assert FlyerHours.Day.allow(true, 0.0, false)
+    assert !FlyerHours.Day.allow(false, 0.0, false)
+    assert FlyerHours.Night.allow(false, 0.0, false)
+    assert !FlyerHours.Night.allow(true, 0.0, false)
+    assert FlyerHours.MoonNight.allow(false, 0.0, true)
+    assert !FlyerHours.MoonNight.allow(false, 0.0, false)
+    assert !FlyerHours.MoonNight.allow(true, 0.0, true)
+}
+
+test "Christmas Eve night sends the sleigh" {
+    let rng = weathrz.rng.Rng.from_seed(24)
+    let eve = SkyNow { christmas_eve: true, ..plain_sky(false) }
+    let flyers = Flyers.new(busy_settings())
+    for _ in 0..3u64 {
+        wait_for_launch(mut flyers, eve, mut rng)
+        assert flying(flyers)?.id == SLEIGH_ID
+        land(mut flyers, eve, mut rng)
+    }
+    wait_for_launch(mut flyers, SkyNow { is_day: true, ..eve }, mut rng)
+    assert flying(flyers)?.id != SLEIGH_ID
+}
+
+test "Halloween nights send the witch and leave the cycle alone" {
+    let rng = weathrz.rng.Rng.from_seed(1)
+    let flyers = Flyers.new(FlyerSettings.new())
+    wait_for_launch(mut flyers, halloween_sky(false), mut rng)
+    assert flying(flyers)?.id == WITCH_ID
+    assert flyers.aircraft.len() == 0
+    for sky in [halloween_sky(true), plain_sky(false)] {
+        let others = Flyers.new(FlyerSettings.new())
+        wait_for_launch(mut others, sky, mut rng)
+        assert flying(others)?.id != WITCH_ID
+    }
+}
+
+test "a preview flies the chosen flyer quickly" {
+    let rng = weathrz.rng.Rng.from_seed(2)
+    let flyers = Flyers.new(preview_settings(WITCH_ID))
+    assert wait_for_launch(mut flyers, plain_sky(true), mut rng) <= 31
+    assert flying(flyers)?.id == WITCH_ID
+}
+
+test "the first flight waits ten to thirty seconds" {
+    for seed in 0..10u64 {
+        let rng = weathrz.rng.Rng.from_seed(seed)
+        let flyers = Flyers.new(FlyerSettings.new())
+        let frames = wait_for_launch(mut flyers, plain_sky(true), mut rng)
+        assert frames >= 300 && frames <= 901
+    }
+}
+
+test "the calm gap after a flight is two to three minutes" {
+    let rng = weathrz.rng.Rng.from_seed(3)
+    let flyers = Flyers.new(FlyerSettings.new())
+    wait_for_launch(mut flyers, plain_sky(true), mut rng)
+    assert land(mut flyers, plain_sky(true), mut rng) < 2000
+    let gap = wait_for_launch(mut flyers, plain_sky(true), mut rng)
+    assert gap >= 3600 && gap <= 5401
+}
+
+test "flights enter from off screen and stay in the band" {
+    for seed in 0..20u64 {
+        let rng = weathrz.rng.Rng.from_seed(seed)
+        let flyers = Flyers.new(busy_settings())
+        let sky = plain_sky(true)
+        wait_for_launch(mut flyers, sky, mut rng)
+        if flyers.flight is .Some(flight) {
+            assert flight.x == if flight.step > 0.0 { - flight.width } else { 110.0 }
+            assert flyers.models[flight.model].height() <= sky.band.height()
+        }
+        for _ in 0..3000u64 {
+            for cell in shown_cells(flyers, 110) {
+                assert cell.dx < 110
+                assert cell.dy >= 3 && cell.dy < 15
+            }
+            advance(mut flyers, sky, "", mut rng)
+        }
+    }
+}
+
+test "tall flyers still fly on short panes, but not with no sky at all" {
+    let rng = weathrz.rng.Rng.from_seed(5)
+    let short = sky_over(7, true)
+    let flyers = Flyers.new(FlyerSettings.new())
+    wait_for_launch(mut flyers, short, mut rng)
+    if flyers.flight is .Some(flight) {
+        assert flyers.models[flight.model].height() > short.band.height()
+        assert flight.top == 3
+    }
+    let grounded = Flyers.new(FlyerSettings.new())
+    for _ in 0..5000u64 { advance(mut grounded, sky_over(3, true), "", mut rng) }
+    assert grounded.flight.is_none()
+}
+
+test "flyers stay grounded in wet weather" {
+    let flyers = Flyers.new(FlyerSettings.new())
+    for condition in [weathrz.weather.WeatherCondition.Rain, .Thunderstorm, .Snow, .Fog] {
+        assert !flyers.is_active(halloween_stage(condition, true).context())
+    }
+    assert flyers.is_active(halloween_stage(.Clear, true).context())
+}
+
+test "the wind feeds the calm rule" {
+    let flyers = Flyers.new(FlyerSettings.new())
+    flyers.on_wind(Wind { speed_kmh: 30.0, direction_deg: 90.0 })
+    assert flyers.wind_kmh == 30.0
+}
+
+test "the banner follows Halloween, the settings and the city" {
+    assert banner_text(true, .Some("ignored"), "Jakarta") == "* * * * HAPPY HALLOWEEN * * * *"
+    assert banner_text(false, .Some("Selamat pagi"), "Jakarta") == "* * * * SELAMAT PAGI * * * *"
+    assert banner_text(false, .None, "Jakarta") == "* * * * JAKARTA * * * *"
+    assert banner_text(false, .None, "") == "* * * * WEATHR * * * *"
+    assert banner_text(false, .Some("abcdefghijklmnopqrstuvwxyz"), "") == "* * * * ABCDEFGHIJKLMNOPQRSTUVWX * * * *"
+    assert banner_text(false, .None, "Gießen") == "* * * * GIESSEN * * * *"
+}
+
+test "a hidden location keeps the city off the banner" {
+    let stage = halloween_stage(.Clear, true)
+    stage.state.city_name = .Some("Jakarta")
+    assert city_shown(stage.state) == "Jakarta"
+    stage.state.hide_location = true
+    assert city_shown(stage.state) == ""
+}
+
+test "drifters only fly by day in a light wind" {
+    let settings = busy_settings()
+    settings.aircraft = ["balloon"]
+    let rng = weathrz.rng.Rng.from_seed(4)
+    let flyers = Flyers.new(settings.clone())
+    for _ in 0..5000u64 { advance(mut flyers, plain_sky(false), "", mut rng) }
+    assert flyers.flight.is_none()
+    let by_day = Flyers.new(settings)
+    by_day.wind_kmh = 10.0
+    wait_for_launch(mut by_day, plain_sky(true), mut rng)
+    assert flying(by_day)?.id == "balloon"
+}
+
+test "poses change every nine ticks and wrap round" {
+    let flyers = Flyers.new(preview_settings("blink"))
+    let blink = FlyerDef { id: "blink", credit: "test", pace: .Slow, ink: .Mask, kind: .Character }
+    let look = Drawing { frames: [["a"], ["b"]], masks: [["r"], ["g"]] }
+    flyers.models.push(FlyerModel { def: blink, right: [look], left: [] })
+    let rng = weathrz.rng.Rng.from_seed(6)
+    let sky = plain_sky(true)
+    wait_for_launch(mut flyers, sky, mut rng)
+    let seen = ""
+    for _ in 0..36u64 {
+        if flyers.flight is .Some(flight) { seen.push_scalar(flight.poses[flight.pose()].cells[0].ch) }
+        advance(mut flyers, sky, "", mut rng)
+    }
+    assert seen == "aaaaaaaaabbbbbbbbbaaaaaaaaabbbbbbbbb"
+    let poses: [(u32, u32); 2] = [('a', 'r'), ('b', 'g')]
+    for (ch, letter) in poses {
+        if flyers.flight is .Some(flight) {
+            let there = ArtCell { dx: flight.x.floor().to_u16(), dy: flight.top, ch, letter }
+            assert shown_cells(flyers, 110) == [there]
+        }
+        for _ in 0..9u64 { advance(mut flyers, sky, "", mut rng) }
+    }
+}
+
+test "the moon biker stays home when the moon is behind the roof" {
+    let cramped = SkyNow { width: 80, height: 24, ..sky_over(7, false) }
+    assert moon_row(cramped, 3) == .None
+    let flyers = Flyers.new(only_characters(["moon-biker"]))
+    let rng = weathrz.rng.Rng.from_seed(21)
+    for _ in 0..3u64 {
+        wait_for_launch(mut flyers, cramped, mut rng)
+        assert flying(flyers)?.kind == .Aircraft
+        land(mut flyers, cramped, mut rng)
+    }
+}
+
+test "masked cells take their palette colour" {
+    let shades: [weathrz.render.Color; 15] = [.Reset; 15]
+    for i in 0..15u64 { shades[i] = .Ansi((200 + i).to_u8()) }
+    let colors = weathrz.golden.palette().with_palette(shades)
+    let cell = ArtCell { dx: 0, dy: 0, ch: 'S', letter: 'r' }
+    assert flyer_color(.Mask, cell, colors) == .Ansi(203)
+    assert flyer_color(.Mask, ArtCell { letter: '?', ..cell }, colors) == .Ansi(200)
+    assert flyer_color(.Mask, ArtCell { letter: ' ', ..cell }, colors) == .Ansi(200)
+    assert flyer_color(.Airplane, cell, colors) == colors.airplane[4]
+    assert flyer_color(.Witch, ArtCell { ch: '=', ..cell }, colors) == colors.witch[1]
+}
+
+test "with specials at one every flight is a character" {
+    let rng = weathrz.rng.Rng.from_seed(12)
+    let flyers = Flyers.new(only_characters(character_ids()))
+    for _ in 0..3u64 {
+        wait_for_launch(mut flyers, plain_sky(true), mut rng)
+        assert flying(flyers)?.kind == .Character
+        land(mut flyers, plain_sky(true), mut rng)
+    }
+}
+
+test "about one flight in twelve is a character" {
+    for seed in 100..105u64 {
+        let rng = weathrz.rng.Rng.from_seed(seed)
+        let flyers = Flyers.new(busy_settings())
+        let seen: u64 = 0
+        let last: u64 = 0
+        for flight in 1..51u64 {
+            wait_for_launch(mut flyers, plain_sky(true), mut rng)
+            if flying(flyers)?.kind == .Character {
+                assert flight - last >= 9 && flight - last <= 15
+                last = flight
+                seen += 1
+            }
+            land(mut flyers, plain_sky(true), mut rng)
+        }
+        assert seen >= 3
+    }
+}
+
+test "a special waits for a character that may fly" {
+    let rng = weathrz.rng.Rng.from_seed(13)
+    let flyers = Flyers.new(only_characters(["ufo"]))
+    for _ in 0..3u64 {
+        wait_for_launch(mut flyers, plain_sky(true), mut rng)
+        assert flying(flyers)?.kind == .Aircraft
+        land(mut flyers, plain_sky(true), mut rng)
+    }
+    wait_for_launch(mut flyers, plain_sky(false), mut rng)
+    assert flying(flyers)?.id == "ufo"
+}
+
+test "with specials at zero only aircraft fly" {
+    let rng = weathrz.rng.Rng.from_seed(14)
+    let settings = busy_settings()
+    settings.specials = 0
+    let flyers = Flyers.new(settings)
+    for _ in 0..30u64 {
+        wait_for_launch(mut flyers, plain_sky(false), mut rng)
+        assert flying(flyers)?.kind == .Aircraft
+        land(mut flyers, plain_sky(false), mut rng)
+    }
+}
+
+test "Halloween nights hold the countdown to the next character" {
+    let rng = weathrz.rng.Rng.from_seed(15)
+    let flyers = Flyers.new(only_characters(character_ids()))
+    for _ in 0..3u64 {
+        wait_for_launch(mut flyers, halloween_sky(false), mut rng)
+        assert flying(flyers)?.id == WITCH_ID
+        land(mut flyers, halloween_sky(false), mut rng)
+    }
+    assert flyers.characters.len() == 0
+    wait_for_launch(mut flyers, plain_sky(false), mut rng)
+    assert flying(flyers)?.kind == .Character
+}
+
+test "the moon biker rides across the moon" {
+    let sizes: [(u16, u16); 3] = [(110, 32), (140, 40), (90, 30)]
+    for (width, height) in sizes {
+        let sky = SkyNow { width, height, ..sky_over(height - 17, false) }
+        let flyers = Flyers.new(preview_settings("moon-biker"))
+        let rng = weathrz.rng.Rng.from_seed(width.to_u64())
+        wait_for_launch(mut flyers, sky, mut rng)
+        assert flight_top(flyers)? == moon_anchor(width, height).1 + 1
+    }
+}
+
+test "the moon biker needs a night with a visible moon that is not new" {
+    let settings = only_characters(["moon-biker"])
+    let rng = weathrz.rng.Rng.from_seed(16)
+    let flyers = Flyers.new(settings.clone())
+    assert flyers.moon_phase == 0.5
+    wait_for_launch(mut flyers, plain_sky(false), mut rng)
+    assert flying(flyers)?.id == "moon-biker"
+
+    let new_moon = Flyers.new(settings.clone())
+    new_moon.on_moon_phase(0.0)
+    assert_only_aircraft(mut new_moon, plain_sky(false), mut rng)?
+    let daytime = Flyers.new(settings.clone())
+    assert_only_aircraft(mut daytime, plain_sky(true), mut rng)?
+    settings.moon_hidden = true
+    let hidden = Flyers.new(settings)
+    assert_only_aircraft(mut hidden, plain_sky(false), mut rng)?
+}
+
+priv fn assert_only_aircraft(mut flyers: Flyers, sky: SkyNow, mut rng: weathrz.rng.Rng) fails { std.NotFound } {
+    for _ in 0..3u64 {
+        wait_for_launch(mut flyers, sky, mut rng)
+        assert flying(flyers)?.kind == .Aircraft
+        land(mut flyers, sky, mut rng)
+    }
+}
+
+test "the moon biker follows the real moon" {
+    let rng = weathrz.rng.Rng.from_seed(31)
+    let moon_down = SkyNow { real_moon: true, ..plain_sky(false) }
+    let flyers = Flyers.new(only_characters(["moon-biker"]))
+    assert_only_aircraft(mut flyers, moon_down, mut rng)?
+    let preview = Flyers.new(preview_settings("moon-biker"))
+    wait_for_launch(mut preview, SkyNow { moon_at: .Some(5), ..moon_down }, mut rng)
+    assert flight_top(preview)? == 6
+}

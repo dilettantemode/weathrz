@@ -1,0 +1,275 @@
+/// On a windy day someone walks in from the right, flies a kite for a few minutes, and leaves.
+namespace weathrz.animation
+
+pub const KITE_ID: str = "kite"
+pub const KITE_CREDIT: str = "K4, Dr Andrew H.J. Tate (adapted)"
+const FLAG_KITE_MASK: str = "rr\nff"
+const BRIGHT_KITE_MASK: str = "mm\nyy"
+
+const KITE_FPS: u32 = 30
+const KITE_WIND_KMH: f32 = 10.0
+const FESTIVAL_WIND_KMH: f32 = 5.0
+const TOP_WIND_KMH: f32 = 30.0
+const STRONG_SWAY_KMH: f32 = 25.0
+const FIRST_KITE_FRAMES: (u32, u32) = (60 * KITE_FPS, 180 * KITE_FPS)
+const NEXT_KITE_FRAMES: (u32, u32) = (20 * 60 * KITE_FPS, 30 * 60 * KITE_FPS)
+const ENDLESS_KITE_FRAMES: (u32, u32) = (0, KITE_FPS)
+const KITE_SPELL_FRAMES: (u32, u32) = (3 * 60 * KITE_FPS, 5 * 60 * KITE_FPS)
+const WALK_COLUMNS: i32 = 5
+const STEP_TICKS: u32 = 12
+const CLIMB_TICKS: u32 = 5 * KITE_FPS
+const REEL_TICKS: u32 = 3 * KITE_FPS
+const LEG_TICKS: u32 = 9
+const HAND_FROM_RIGHT: i32 = 5
+const STRING_SLOPE: f32 = 0.6
+const SWAY_TICKS: u32 = 3 * KITE_FPS
+const STRING_LETTER: u32 = 's'
+const FULL_TURN: f32 = 6.2831855
+
+@derive(Copy, Eq, Show)
+enum KiteStage { Waiting, WalkOn, Climb, Fly, Reel, WalkOff }
+
+/// What the kite needs to know about the frame.
+@derive(Copy)
+struct KiteNow {
+    width: u16
+    horizon_y: u16
+    band: SkyBand
+    is_day: bool
+    clear: bool
+    offline: bool
+    festival: bool
+    flag_kite: bool
+}
+
+/// A character on the pane or just off it.
+@derive(Copy, Eq, Show)
+struct KitePiece { x: i32, y: i32, ch: u32, letter: u32 }
+
+pub struct Kite {
+    priv preview: bool
+    priv wind_kmh: f32
+    priv stage: KiteStage
+    priv cooldown: Option<u32>
+    priv stage_ticks: u32
+    priv sway_ticks: u32
+    priv spell_left: u32
+    /// Columns still to walk to the place where the flyer stands.
+    priv offset: i32
+    /// The flyer with one leg forward, then the other.
+    priv flyer: Vec<Vec<ArtCell>>
+    priv plain_kite: Vec<ArtCell>
+    priv flag_kite: Vec<ArtCell>
+    priv bright_kite: Vec<ArtCell>
+}
+
+priv fn kite_poses(art: str, mask: str) -> Vec<Vec<ArtCell>> {
+    let drawing = Drawing.parse(art, mask)
+    let out: Vec<Vec<ArtCell>> = []
+    for i in 0..drawing.frames.len() { out.push(art_cells(drawing.frames[i], drawing.masks[i])) }
+    out
+}
+
+priv fn kite_cells(mask: str) -> Vec<ArtCell> {
+    let drawing = Drawing.parse(weathrz.assets.KITE_KITE, mask)
+    art_cells(drawing.frames[0], drawing.masks[0])
+}
+
+/// With `preview` the kite comes at once, in any wind and at any hour, and stays.
+pub fn Kite.new(preview: bool) -> Kite {
+    Kite {
+        preview, wind_kmh: 0.0, stage: .Waiting, cooldown: .None,
+        stage_ticks: 0, sway_ticks: 0, spell_left: 0, offset: WALK_COLUMNS,
+        flyer: kite_poses(weathrz.assets.KITE_FLYER, weathrz.assets.KITE_FLYER_MASK),
+        plain_kite: kite_cells(weathrz.assets.KITE_KITE_MASK),
+        flag_kite: kite_cells(FLAG_KITE_MASK),
+        bright_kite: kite_cells(BRIGHT_KITE_MASK),
+    }
+}
+
+priv fn kite_now(ctx: FrameContext) -> KiteNow {
+    let country = ctx.events.country_of(.Kites) ?? ""
+    KiteNow {
+        width: ctx.size.width, horizon_y: ctx.horizon_y, band: SkyBand.below_hud(ctx.skyline_y),
+        is_day: ctx.conditions.sun.is_day, clear: is_flying_weather(ctx.conditions), offline: ctx.state.is_offline,
+        festival: ctx.events.has(.Kites), flag_kite: country.eq_ignore_ascii_case("id"),
+    }
+}
+
+/// The kite's lowest row: at the roof in a light wind, at the top of the sky in a strong one.
+priv fn kite_bottom(band: SkyBand, wind_kmh: f32) -> i32 {
+    let strength = std.f32.clamp((wind_kmh - KITE_WIND_KMH) / (TOP_WIND_KMH - KITE_WIND_KMH), 0.0, 1.0)
+    band.bottom.to_i32() - 1 - (strength * (band.height().to_i32() - 2).to_f32()).round().to_i32()
+}
+
+priv fn sway_reach(wind_kmh: f32) -> i32 { if wind_kmh >= STRONG_SWAY_KMH { 2 } else { 1 } }
+
+/// How many columns the string leans over its `rows`.
+priv fn string_run(rows: i32, sway: i32) -> i32 {
+    std.num.clamp((STRING_SLOPE * rows.to_f32()).round().to_i32() - 1 - sway, 0, std.num.max(rows - 1, 0))
+}
+
+/// The length of the string in this wind, shorter when the pane is too narrow; nothing when no
+/// length fits.
+priv fn string_rows(now: KiteNow, wind_kmh: f32) -> Option<i32> {
+    if now.band.height() < 2 { return .None }
+    let hand_x = now.width.to_i32() - HAND_FROM_RIGHT
+    for bottom in kite_bottom(now.band, wind_kmh)..now.band.bottom.to_i32() {
+        let rows = now.horizon_y.to_i32() - 1 - bottom
+        if rows >= 1 && hand_x - 3 - string_run(rows, - sway_reach(wind_kmh)) >= 0 { return .Some(rows) }
+    }
+    .None
+}
+
+/// The part of `full` that is done after `ticks` out of `total`.
+priv fn part_done(full: i32, ticks: u32, total: u32) -> i32 {
+    (full.to_f32() * std.num.min(ticks, total).to_f32() / total.to_f32()).round().to_i32()
+}
+
+priv fn push_art(mut out: Vec<KitePiece>, art: Vec<ArtCell>, x: i32, y: i32) {
+    for cell in art {
+        out.push(KitePiece { x: x + cell.dx.to_i32(), y: y + cell.dy.to_i32(), ch: cell.ch, letter: cell.letter })
+    }
+}
+
+priv fn kite_wind(k: Kite, now: KiteNow) -> f32 {
+    let wind = if now.offline { 0.0 } else { k.wind_kmh }
+    if k.preview { std.f32.max(wind, KITE_WIND_KMH) } else { wind }
+}
+
+priv fn is_wanted(k: Kite, now: KiteNow) -> bool {
+    let least = if now.festival { FESTIVAL_WIND_KMH } else { KITE_WIND_KMH }
+    k.preview || (now.is_day && kite_wind(k, now) >= least)
+}
+
+priv fn is_endless(k: Kite, now: KiteNow) -> bool { k.preview || now.festival }
+
+priv fn is_possible(k: Kite, now: KiteNow) -> bool { now.clear && string_rows(now, kite_wind(k, now)) is .Some(_) }
+
+priv fn enter_stage(mut k: Kite, stage: KiteStage) {
+    k.stage = stage
+    k.stage_ticks = 0
+}
+
+priv fn rest(mut k: Kite, now: KiteNow, mut rng: weathrz.rng.Rng) {
+    enter_stage(mut k, .Waiting)
+    k.offset = WALK_COLUMNS
+    let (low, high) = if is_endless(k, now) { ENDLESS_KITE_FRAMES } else { NEXT_KITE_FRAMES }
+    k.cooldown = .Some(rng.pick_u32(low, high))
+}
+
+priv fn wait_for_wind(mut k: Kite, now: KiteNow, mut rng: weathrz.rng.Rng) {
+    let endless = is_endless(k, now)
+    if k.cooldown == .None && !k.preview && !now.is_day { return }
+    let (low, high) = if endless { ENDLESS_KITE_FRAMES } else { FIRST_KITE_FRAMES }
+    let cooldown = k.cooldown ?? rng.pick_u32(low, high)
+    if now.festival { cooldown = std.num.min(cooldown, ENDLESS_KITE_FRAMES.1) }
+    k.cooldown = .Some(weathrz.util.less32(cooldown, 1))
+    if cooldown > 0 || !is_wanted(k, now) || !is_possible(k, now) { return }
+    k.spell_left = if endless { 0 } else { rng.pick_u32(KITE_SPELL_FRAMES.0, KITE_SPELL_FRAMES.1) }
+    k.sway_ticks = 0
+    k.offset = WALK_COLUMNS
+    enter_stage(mut k, .WalkOn)
+}
+
+priv fn advance_kite(mut k: Kite, now: KiteNow, mut rng: weathrz.rng.Rng) {
+    if k.stage == .Waiting { return wait_for_wind(mut k, now, mut rng) }
+    if !is_possible(k, now) { return rest(mut k, now, mut rng) }
+    k.sway_ticks = (k.sway_ticks + 1) % SWAY_TICKS
+    k.stage_ticks = k.stage_ticks.saturating_add(1)
+    let steps = k.stage_ticks % STEP_TICKS == 0
+    match k.stage {
+        .Waiting => {}
+        .WalkOn => if !is_wanted(k, now) {
+            enter_stage(mut k, .WalkOff)
+        } else if steps {
+            k.offset -= 1
+            if k.offset == 0 { enter_stage(mut k, .Climb) }
+        }
+        .Climb => if !is_wanted(k, now) {
+            // Reeling in starts from the height the kite had reached.
+            let climbed = std.num.min(k.stage_ticks, CLIMB_TICKS)
+            enter_stage(mut k, .Reel)
+            k.stage_ticks = REEL_TICKS - climbed * REEL_TICKS / CLIMB_TICKS
+        } else if k.stage_ticks >= CLIMB_TICKS {
+            enter_stage(mut k, .Fly)
+        }
+        .Fly => {
+            let endless = is_endless(k, now)
+            if !endless { k.spell_left = weathrz.util.less32(k.spell_left, 1) }
+            if (!endless && k.spell_left == 0) || !is_wanted(k, now) { enter_stage(mut k, .Reel) }
+        }
+        .Reel => if k.stage_ticks >= REEL_TICKS { enter_stage(mut k, .WalkOff) }
+        .WalkOff => if steps {
+            k.offset += 1
+            if k.offset >= WALK_COLUMNS { rest(mut k, now, mut rng) }
+        }
+    }
+}
+
+priv fn kite_sway(k: Kite, wind_kmh: f32) -> i32 {
+    let phase = FULL_TURN * k.sway_ticks.to_f32() / SWAY_TICKS.to_f32()
+    (sway_reach(wind_kmh).to_f32() * weathrz.libm.sin(phase)).round().to_i32()
+}
+
+/// The kite and its string, `rows` above the hand.
+priv fn push_kite(mut out: Vec<KitePiece>, art: Vec<ArtCell>, hand_x: i32, hand_y: i32, rows: i32, sway: i32) {
+    let across = string_run(rows, sway)
+    let kite_x = hand_x - 3 - across
+    let string_top = hand_y - rows
+    push_art(mut out, art, kite_x, string_top - 2)
+    let previous = kite_x + 1
+    for i in 0..rows {
+        let lean = if rows > 1 { (i.to_f32() * across.to_f32() / (rows - 1).to_f32()).round().to_i32() } else { 0 }
+        let x = kite_x + 2 + lean
+        out.push(KitePiece { x, y: string_top + i, ch: if x > previous { '\\' } else { '|' }, letter: STRING_LETTER })
+        previous = x
+    }
+}
+
+priv fn kite_pieces(k: Kite, now: KiteNow) -> Vec<KitePiece> {
+    let out: Vec<KitePiece> = []
+    if k.stage == .Waiting { return out }
+    let wind = kite_wind(k, now)
+    let .Some(full) = string_rows(now, wind) else { return out }
+    let hand_x = now.width.to_i32() - HAND_FROM_RIGHT + k.offset
+    let hand_y = now.horizon_y.to_i32()
+    let legs = if k.stage is .WalkOn | .WalkOff { (k.stage_ticks / LEG_TICKS % 2).to_u64() } else { 0 }
+    push_art(mut out, k.flyer[legs], hand_x, hand_y - 1)
+    let flown: Option<(i32, i32)> = match k.stage {
+        .Climb => .Some((part_done(full, k.stage_ticks, CLIMB_TICKS), 0))
+        .Fly => .Some((full, kite_sway(k, wind)))
+        .Reel => .Some((full - part_done(full, k.stage_ticks, REEL_TICKS), 0))
+        _ => .None
+    }
+    if flown is .Some((rows, sway)) {
+        if !now.festival {
+            push_kite(mut out, k.plain_kite, hand_x, hand_y, rows, sway)
+        } else if now.flag_kite {
+            push_kite(mut out, k.flag_kite, hand_x, hand_y, rows, sway)
+        } else {
+            push_kite(mut out, k.bright_kite, hand_x, hand_y, rows, sway)
+        }
+    }
+    out.retain { piece => piece.x >= 0 && piece.x < now.width.to_i32() && piece.y >= 0 }
+    out
+}
+
+pub impl System for Kite {
+    fn id(s: Self) -> str { KITE_ID }
+
+    fn layer(s: Self) -> RenderLayer { .PostScene }
+
+    fn on_wind(mut s: Self, wind: Wind) { s.wind_kmh = wind.speed_kmh }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {
+        advance_kite(mut s, kite_now(ctx), mut rng)
+    }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        for piece in kite_pieces(s, kite_now(ctx)) {
+            let color = mask_color(piece.letter, ctx.colors.palette) ?? ctx.colors.palette[0]
+            r.render_char(piece.x.to_u16(), piece.y.to_u16(), piece.ch, color)
+        }
+    }
+}

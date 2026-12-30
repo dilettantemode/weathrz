@@ -1,0 +1,30 @@
+namespace weathrz.animation
+
+test "every bonfire picture has a mask that copies it, and the same height" {
+    for frame in FIRE_FRAMES {
+        assert_holiday_mask_fits(frame.0, frame.1)
+        assert frame.0.lines().len().to_i32() == FIRE_ROWS
+    }
+}
+
+test "eves burn until midnight and bonfire night burns from dusk" {
+    assert bonfire_burns(holidays_on("ET", 2027, 9, 27, 21))
+    assert !bonfire_burns(holidays_on("ET", 2027, 9, 28, 21))
+    assert bonfire_burns(holidays_on("IN", 2027, 3, 22, 21))
+    assert !bonfire_burns(holidays_on("IN", 2027, 3, 23, 21))
+    assert bonfire_burns(holidays_on("GB", 2026, 11, 5, 19))
+    assert !bonfire_burns(holidays_on("GB", 2026, 11, 5, 12))
+    assert !bonfire_burns(holidays_on("GB", 2026, 11, 6, 19))
+}
+
+test "the fire stands in the front yard and its sparks rise" {
+    let pane = Size { width: 140, height: 32 }
+    let fires = fire_frames()
+    let cells = placed_fire(fires, HOLIDAY_DOOR, pane, 0)
+    let base: u16 = 0
+    for cell in cells { base = std.num.max(base, cell.y) }
+    assert base.to_i32() == 25 + FIRE_BELOW_GROUND
+    assert cells.find_index({ cell => cell.ch == '.' }).is_some()
+    assert cells.find_index({ cell => cell.ch == ' ' }).is_some() // gaps hide the soil behind
+    assert cells != placed_fire(fires, HOLIDAY_DOOR, pane, FIRE_FLICKER_FRAMES)
+}

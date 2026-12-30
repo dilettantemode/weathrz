@@ -1,0 +1,58 @@
+/// Up to three birds that flap across a dry daytime sky.
+namespace weathrz.animation
+
+const MOST_BIRDS: u64 = 3
+const BIRD_CHANCE: f32 = 0.01
+const FLAP_FRAMES: u8 = 5
+
+struct Bird {
+    x: f32
+    y: f32
+    speed: f32
+    wings_up: bool = true
+    flap_timer: u8 = 0
+}
+
+pub struct Birds { priv birds: Vec<Bird> }
+
+pub fn Birds.new() -> Birds { Birds { birds: [] } }
+
+pub impl System for Birds {
+    fn id(s: Self) -> str { "birds" }
+
+    fn layer(s: Self) -> RenderLayer { .Background }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool {
+        let sky = ctx.conditions
+        sky.sun.is_day && !sky.is_raining && !sky.is_thunderstorm && !sky.is_snowing
+    }
+
+    fn on_resize(mut s: Self, size: Size) {
+        s.birds.retain { b => b.x < size.width.to_f32() && b.y < size.height.to_f32() }
+    }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {
+        for bird in mut s.birds {
+            bird.x += bird.speed
+            bird.flap_timer += 1
+            if bird.flap_timer > FLAP_FRAMES {
+                bird.wings_up = !bird.wings_up
+                bird.flap_timer = 0
+            }
+        }
+        let width = ctx.size.width.to_f32()
+        s.birds.retain { b => b.x < width }
+        if s.birds.len() < MOST_BIRDS && rng.unit() < BIRD_CHANCE {
+            let rows = std.num.max(ctx.size.height / 3, 1)
+            let y = (SKY_TOP + rng.next_u16() % rows).to_f32()
+            let speed = 0.2 + rng.unit() * 0.2
+            s.birds.push(Bird { x: 0.0, y, speed })
+        }
+    }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        for bird in s.birds {
+            r.render_char(bird.x.to_u16(), bird.y.to_u16(), if bird.wings_up { 'v' } else { '-' }, ctx.colors.birds)
+        }
+    }
+}

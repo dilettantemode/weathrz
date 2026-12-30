@@ -1,0 +1,54 @@
+namespace weathrz.weather
+
+/// Hours from `start`; an hour without a code is partly cloudy.
+priv fn forecast(start: u64, chances: [Option<u8>], codes: [i32]) -> Vec<HourPoint> {
+    let out: Vec<HourPoint> = []
+    for i in 0..chances.len() {
+        let time = "2026-10-21T${weathrz.util.zeros(start + i, 2)}:00"
+        let code: i32 = if i < codes.len() { codes[i] } else { 2 }
+        out.push(HourPoint { time, probability: chances[i], code, precipitation: 0.0 })
+    }
+    out
+}
+
+test "a dry morning names the first likely wet hour" {
+    let points = forecast(11, [.Some(5), .Some(20), .Some(73), .Some(85)], [])
+    let noon = parse_hour("2026-10-21T12:00")
+    assert noon is .Some(_)
+    assert outlook("2026-10-21T11:40", false, points) == .Some(.Rain { from: noon, probability: 73, storm: false })
+}
+
+test "thunder anywhere after the first wet hour makes it storms" {
+    let points = forecast(12, [.Some(10), .Some(60), .Some(80)], [2, 80, 95])
+    assert outlook("2026-10-21T11:40", false, points) is .Some(.Rain { storm: true, .. })
+    let before = forecast(12, [.Some(10), .Some(60)], [95, 80])
+    assert outlook("2026-10-21T11:40", false, before) is .Some(.Rain { storm: false, .. })
+}
+
+test "rain in the current hour is soon" {
+    let points = forecast(12, [.Some(70)], [])
+    assert outlook("2026-10-21T11:40", false, points) == .Some(.Rain { from: .None, probability: 70, storm: false })
+}
+
+test "rain says when it stops" {
+    let points = forecast(12, [.Some(90), .Some(60), .Some(20)], [])
+    let one = parse_hour("2026-10-21T13:00")
+    assert one is .Some(_)
+    assert outlook("2026-10-21T11:10", true, points) == .Some(.DryFrom(one))
+    let chances: [Option<u8>; 12] = [.Some(90); 12]
+    assert outlook("2026-10-21T11:10", true, forecast(12, chances, [])) == .Some(.StaysWet)
+}
+
+test "nothing likely is dry and no data is unknown" {
+    let points = forecast(12, [.Some(10), .Some(40)], [])
+    assert outlook("2026-10-21T11:40", false, points) == .Some(.StaysDry)
+    assert outlook("2026-10-21T11:40", false, []) == .None
+    assert outlook("2026-10-21T11:40", false, forecast(12, [.None, .None], [])) == .None
+    assert outlook("garbage", false, points) == .None
+}
+
+test "hours already past or beyond the window are ignored" {
+    let points = forecast(9, [.Some(99), .Some(99), .Some(10)], [])
+    points.push(HourPoint { time: "2026-10-22T09:00", probability: .Some(99), code: 2, precipitation: 0.0 })
+    assert outlook("2026-10-21T11:40", false, points) == .None
+}

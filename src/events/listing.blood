@@ -1,0 +1,72 @@
+/// What `--list-events` prints.
+namespace weathrz.events
+
+/// The last year this country's own dates are bundled for.
+pub fn last_year_for(country: str) -> i32 {
+    if std.text.eq_ignore_ascii_case(country, "ID") { return LAST_YEAR }
+    for (code, year) in LAST_YEARS { if std.text.eq_ignore_ascii_case(code, country) { return year } }
+    LAST_YEAR
+}
+
+/// Every holiday the settings allow a choice of, by its next date.
+pub fn format_listing(now: weathrz.time.Civil, settings: EventSettings) -> str {
+    let out = country_line(settings)
+    out.push(listing_lines(false, now, settings))
+    let marked = listing_lines(true, now, settings)
+    if !marked.is_empty() { out.push("\n\n${weathrz.text.LISTING_OBSERVANCES}$marked") }
+    if settings.country is .Some(code) {
+        out.push("\n\nDates that follow the moon or an announcement are bundled through ${last_year_for(code)}; ")
+        out.push("moon days are calculated for $YEARS_AHEAD more years after that. Tentative ones can move a day.\n")
+        out.push("Sources: ${sources_for(code)}.")
+    }
+    out
+}
+
+priv fn country_line(settings: EventSettings) -> str {
+    let how = match settings.country_setting {
+        .Auto => "from your location"
+        .Fixed(_) => "chosen with country"
+        .Nowhere => "country = \"none\""
+    }
+    let name: Option<str> = if settings.country is .Some(code) { country_name(code) } else { .None }
+    if name is .Some(known) {
+        "Holidays for $known ($how), plus the yearly ones:\n"
+    } else {
+        "No country's holidays ($how); only the yearly ones:\n"
+    }
+}
+
+/// A line each, with a line break before it. Observances have a list of their own.
+priv fn listing_lines(observances: bool, now: weathrz.time.Civil, settings: EventSettings) -> str {
+    let width: u64 = 0
+    let upcoming: Vec<(u64, Occurrence)> = []
+    for i in 0..settings.catalogue.len() {
+        if settings.catalogue[i].observance != observances || !settings.catalogue[i].belongs_to(settings.country) { continue }
+        width = std.num.max(width, settings.catalogue[i].id.len() + 1)
+        if settings.occurrence_at(settings.catalogue[i], now) is .Some(at) { upcoming.push((i, at)) }
+    }
+    upcoming.sort_by_key { row => row.1.start }
+    let out = ""
+    for (i, at) in upcoming {
+        let id: view str = settings.catalogue[i].id
+        out.push("\n")
+        std.text.push_pad_end(mut out, id, width, std.text.Char(' '))
+        out.push(" ${std.time.format_date(at.start.date())} ${at.start.tod().hhmm()}")
+        out.push(" → ${month_day(std.time.format_date(at.end.date()))} ${at.end.tod().hhmm()}")
+        if at.tentative { out.push("  (tentative)") }
+        if !settings.allows(id) { out.push("  (disabled)") }
+    }
+    out
+}
+
+priv fn sources_for(code: str) -> str {
+    let researched = ""
+    for (country, sources) in SOURCES { if country == code { researched = sources.clone() } }
+    if code == "ID" {
+        return if researched.is_empty() { INDONESIA_SOURCES } else { "$INDONESIA_SOURCES; observances: $researched" }
+    }
+    if researched.is_empty() { "see README" } else { researched }
+}
+
+/// `MM-DD` of a written date, whose year may have more than four digits.
+priv fn month_day(date: str) -> str { date[date.len() - 5..].clone() }

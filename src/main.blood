@@ -1,0 +1,150 @@
+/// The `weathrz` program: reads the command line and the settings, answers the one-shot flags,
+/// and otherwise runs the scene.
+namespace weathrz
+
+const PREVIEW_REFUSED: u8 = 2
+
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out(std.bytes.of_str("$text\n")) ?? () }
+
+priv fn warn(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("Warning: $message") }
+
+priv fn list_themes() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } {
+    let user_dir = weathrz.config.themes_dir()
+    let listing = weathrz.theme.list_themes(user_dir)
+    say(weathrz.theme.format_listing(listing, std.sys.home_dir()))
+    for entry in listing {
+        for warning in weathrz.theme.resolve(entry.id, user_dir).warnings { warn("${entry.id}: $warning") }
+    }
+}
+
+priv fn locate(query: str) -> u8 needs { std.sys.Stdio, weathrz.http.Http } {
+    match try { weathrz.places.search(query)? } {
+        .Ok(found) => {
+            say(weathrz.startup.locate_listing(query, found))
+            0
+        }
+        .Err(e) => {
+            std.sys.Stdio.eprintln("--locate: ${e.message()}")
+            1
+        }
+    }
+}
+
+/// The user's own holidays, from the file beside the settings.
+priv fn load_own_days() -> (weathrz.events.UserEvents, Vec<str>) needs { std.sys.Fs, std.sys.Env } {
+    let .Some(path) = weathrz.config.events_path() else { return (weathrz.events.UserEvents {}, []) }
+    weathrz.events.UserEvents.load(path)
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, std.tasks.PoolTasks, weathrz.http.Http.Curl,
+        weathrz.http.Download.Curl,
+    } {
+        let given = weathrz.cli.from_env()
+        provide { std.sys.Env.Fixed(weathrz.startup.env_with_home()) } { start(given) }
+    }
+}
+
+/// Everything after the command line is read; the result is the exit status.
+priv fn start(given: Result<weathrz.cli.Cli, weathrz.cli.Stop>) -> u8 needs {
+    std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Poll, std.sys.Signals,
+    std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks, terminal.HostSys,
+    weathrz.http.Http, weathrz.http.Download,
+} {
+    let cli = match given {
+        .Ok(cli) => cli.clone()
+        .Err(stop) => {
+            if stop.code == 0 { say(stop.text) } else { std.sys.Stdio.eprintln(stop.text) }
+            return stop.code
+        }
+    }
+    if cli.completions is .Some(shell) { say(weathrz.cli.completions(shell)); return 0 }
+    if cli.list_themes { list_themes(); return 0 }
+    if cli.list_flyers { say(weathrz.animation.flyer_listing()); return 0 }
+    if cli.self_update { return weathrz.update_check.self_update() }
+
+    let config = weathrz.startup.load_config()
+    if cli.line || cli.json || cli.where_am_i { config.silent = true }
+    if cli.locate is .Some(query) { return locate(query) }
+
+    let origin = weathrz.startup.find_place(cli, mut config)
+    let (own, own_warnings) = load_own_days()
+    let moved_days = own.moved.len()
+    let (events, event_warnings) = weathrz.events.EventSettings.from_config(config.events, own)
+    for warning in own_warnings { event_warnings.push(warning.clone()) }
+    let real = weathrz.clock.Clock.Real
+    events.zone = weathrz.clock.Zone.read(real.now_utc())
+    let showing = match weathrz.startup.choose_day(cli, config, origin, real.now(), mut events) {
+        .Ok(chosen) => chosen.clone()
+        .Err(message) => {
+            std.sys.Stdio.eprintln(message)
+            return PREVIEW_REFUSED
+        }
+    }
+    let config = weathrz.startup.settle_location(cli, move config, mut origin)
+    events.locate(config.location.latitude, config.location.longitude)
+    let clock = showing.clock
+    if cli.list_events {
+        say(weathrz.events.format_listing(clock.now(), events))
+        for warning in event_warnings { warn(warning) }
+        return 0
+    }
+    weathrz.startup.name_city(mut config)
+    let country: Option<str> = if events.country is .Some(code) { weathrz.events.country_name(code) } else { .None }
+    if cli.where_am_i { say(weathrz.startup.where_text(config, origin.source, country)); return 0 }
+    if cli.line || cli.json {
+        match weathrz.line.one_shot(cli, config, events, clock) {
+            .Ok(text) => { say(text); return 0 }
+            .Err(message) => { std.sys.Stdio.eprintln(message); return 1 }
+        }
+    }
+
+    if cli.simulate is .None && config.provider is .MetOffice {
+        let _ = weathrz.weather.met_office_key(config.met_office) catch {
+            e => {
+                std.sys.Stdio.eprintln("weathrz: $e")
+                return 1
+            }
+        }
+    }
+    let theme = weathrz.theme.resolve(cli.theme ?? config.theme_name(), weathrz.config.themes_dir())
+    let (flyers, flyer_warnings) = weathrz.animation.FlyerSettings.from_config(config.sky)
+    let kite = false
+    if cli.flyer is .Some(wanted) {
+        kite = wanted.id == weathrz.animation.KITE_ID
+        if !kite { flyers.preview = .Some(wanted.id.clone()) }
+    }
+    let off: Option<str> = match showing.preview {
+        .Some(def) if !events.allows(def.id) => .Some(def.id.clone())
+        _ => .None
+    }
+    for line in weathrz.startup.notices(config, theme.warnings, event_warnings, flyer_warnings, off) { std.sys.Stdio.eprintln(line) }
+
+    // Before any worker starts: threads inherit the signal mask this sets.
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup]) catch {
+        e => {
+            std.sys.Stdio.eprintln("weathrz: cannot listen for termination signals: $e")
+            return 1
+        }
+    }
+    let help = weathrz.startup.help_info(config, origin.source, country, events.own_days, moved_days)
+    let options = weathrz.app.Options {
+        night: cli.night, show_leaves: cli.leaves, dated: clock.is_fake(), events: move events, flyers: move flyers,
+        aqi: if cli.aqi is .Some(shown) { .Some(shown.value) } else { .None },
+        kite, hidden: weathrz.hide.HideSet.parse(config.hide).0,
+    }
+    let ended = provide { weathrz.updates.Feed.Online(config.units, config.provider, config.met_office.clone(), std.sys.Env.snapshot()) } {
+        weathrz.live.run(config, move options, cli.simulate, theme.colors, help, clock, signals)
+    }
+    let code: u8 = match ended {
+        .NoTerminal => {
+            std.sys.Stdio.eprintln("\n${weathrz.error.TerminalError.NotATty.message()}\n")
+            1
+        }
+        .Shown { update: .Some(newer) } => weathrz.update_check.after_exit(newer, true, signals)
+        _ => 0
+    }
+    signals.close() ?? ()
+    code
+}

@@ -1,0 +1,224 @@
+/// Lightning: bolts that grow down from the clouds, strike, flash and fade.
+namespace weathrz.animation
+
+const FORM_FRAMES: u64 = 3
+const BOLT_FADE_FRAMES: u8 = 10
+const RESTRIKE_CHANCE: f32 = 0.6
+const FORK_CHANCE: f32 = 0.3
+const FORK_GAP: i32 = 3
+const MAX_FORKS: u64 = 2
+/// A fork ends at least this far above the end of the bolt.
+const FORK_CLEAR: i32 = 3
+const FORK_FADE: f32 = 0.45
+const BOLT_GLOW: f32 = 0.18
+const INSIDE_THE_DECK: u16 = 2
+/// Bolts keep this many columns away from the moon.
+const MOON_GAP: u16 = 4
+const START_TRIES: u64 = 20
+const BOLT_WHITE: weathrz.render.Rgb = weathrz.render.Rgb { r: 250, g: 235, b: 170 }
+const BOLT_LIFT: f32 = 0.6
+/// Smaller panes get no lightning.
+const STORM_WIDTH: u16 = 12
+const STORM_HEIGHT: u16 = 8
+
+/// The theme's lightning colour, brightened.
+pub fn bolt_color(theme: weathrz.render.Color) -> weathrz.render.Color {
+    match weathrz.render.rgb(theme) { .Some(bolt) => weathrz.render.mix(bolt, BOLT_WHITE, BOLT_LIFT), .None => theme }
+}
+
+@derive(Copy, Eq)
+enum StormStep { Idle, Forming, Strike, Flash, Restrike, Fading }
+
+@derive(Copy)
+struct Segment { x: u16, y: u16, ch: u32, fork: bool }
+
+pub struct Thunderstorm {
+    /// The bolt in the sky, from the top; empty when there is none.
+    priv bolt: Vec<Segment>
+    priv shown: u64
+    priv faded_for: u8
+    priv step: StormStep
+    priv timer: u16
+    priv next_strike_in: u16
+    priv flashing: bool
+    priv moon_phase: f64
+}
+
+pub fn Thunderstorm.new(_width: u16, _height: u16, mut rng: weathrz.rng.Rng) -> Thunderstorm {
+    Thunderstorm {
+        bolt: [], shown: 0, faded_for: 0, step: .Idle, timer: 0, next_strike_in: 60 + rng.next_u16() % 120,
+        flashing: false, moon_phase: 0.5,
+    }
+}
+
+priv fn fits_storm(size: Size) -> bool { size.width >= STORM_WIDTH && size.height >= STORM_HEIGHT }
+
+priv fn calm_down(mut s: Thunderstorm) {
+    set_bolt(mut s, [])
+    s.flashing = false
+    enter(mut s, .Idle)
+}
+
+priv fn set_bolt(mut s: Thunderstorm, move bolt: Vec<Segment>) {
+    s.bolt = move bolt
+    s.shown = 0
+    s.faded_for = 0
+}
+
+/// Whether a bolt may start at the column, given the moon's left and right edges.
+priv fn clear_of_moon(moon: Option<(u16, u16)>, x: u16) -> bool {
+    match moon { .Some((left, right)) => x + MOON_GAP < left || x >= right + MOON_GAP, .None => true }
+}
+
+/// Draws one stroke and moves the corner where the next one starts.
+priv fn slant(mut corner: i32, y: i32, direction: i32, fork: bool) -> Segment {
+    if direction < 0 { corner -= 1 }
+    let segment = Segment { x: corner.to_u16(), y: y.to_u16(), ch: if direction > 0 { '\\' } else { '/' }, fork }
+    if direction > 0 { corner += 1 }
+    segment
+}
+
+priv fn bolt_start(width: u16, moon: Option<(u16, u16)>, mut rng: weathrz.rng.Rng) -> Option<u16> {
+    let low = std.num.max(width.wrapping_mul(15) / 100, 5)
+    // Wraps past 771 columns, which keeps the bolts of a very wide pane near `low`.
+    let high = width.wrapping_mul(85) / 100
+    for _ in 0..START_TRIES {
+        let x = low + rng.next_u16() % std.num.max(weathrz.util.less16(high, low), 1)
+        if clear_of_moon(moon, x) { return .Some(x) }
+    }
+    .None
+}
+
+/// A zigzag from inside the clouds down to `bottom`, leaning away from the moon, with up to two
+/// forks. Empty when there is no room for one.
+priv fn new_bolt(size: Size, bottom: u16, moon: Option<(u16, u16)>, mut rng: weathrz.rng.Rng) -> Vec<Segment> {
+    let top = std.num.max(weathrz.util.less16(deck_floor(size.height), INSIDE_THE_DECK), SKY_TOP).to_i32()
+    let end = std.num.min(bottom, weathrz.util.less16(size.height, 5)).to_i32()
+    if !fits_storm(size) || end <= top + 2 { return [] }
+    let .Some(start) = bolt_start(size.width, moon, mut rng) else { return [] }
+    let lean: i32 = match moon {
+        .Some((left, _)) => if start < left { -1 } else { 1 }
+        .None => if rng.chance(0.5) { 1 } else { -1 }
+    }
+    let right = size.width.to_i32() - 3
+    let corner = start.to_i32()
+    let run = rng.pick_i32(2, 3)
+    let forks: u64 = 0
+    let since_fork = FORK_GAP
+    let out: Vec<Segment> = []
+    for y in top..end {
+        let kick = run == 0
+        let direction = if kick { -lean } else { lean }
+        if corner + direction < 2 || corner + direction > right {
+            lean = -lean
+            direction = -direction
+        }
+        out.push(slant(mut corner, y, direction, false))
+        if kick {
+            run = rng.pick_i32(2, 3)
+            continue
+        }
+        run -= 1
+        since_fork += 1
+        let length = rng.pick_i32(2, 3)
+        let room = forks < MAX_FORKS && since_fork >= FORK_GAP && run + 1 >= length && y + length + FORK_CLEAR <= end
+        if !room || rng.unit() >= FORK_CHANCE { continue }
+        let fork = corner
+        for down in 1..=length {
+            if fork - lean >= 2 && fork - lean <= right { out.push(slant(mut fork, y + down, -lean, true)) }
+        }
+        forks += 1
+        since_fork = 0
+        run = std.num.max(run, length)
+    }
+    out
+}
+
+/// Moves the storm on by a frame.
+priv fn storm_on(mut s: Thunderstorm, size: Size, bottom: u16, moon: Option<(u16, u16)>, mut rng: weathrz.rng.Rng) {
+    if !fits_storm(size) {
+        calm_down(mut s)
+        s.next_strike_in = 60 + rng.next_u16() % 120
+        return
+    }
+    s.flashing = s.step is .Strike | .Restrike
+    match s.step {
+        .Idle => if s.timer >= s.next_strike_in {
+            set_bolt(mut s, new_bolt(size, bottom, moon, mut rng))
+            enter(mut s, if s.bolt.is_empty() { .Strike } else { .Forming })
+        } else {
+            s.timer += 1
+        }
+        .Forming => {
+            s.timer += 1
+            let reach = std.num.min(s.timer.to_u64(), FORM_FRAMES)
+            s.shown = s.bolt.len() * reach / FORM_FRAMES
+            if reach == FORM_FRAMES { enter(mut s, .Strike) }
+        }
+        .Strike => enter(mut s, .Flash)
+        .Flash => if s.timer > 2 {
+            enter(mut s, if rng.unit() < RESTRIKE_CHANCE { .Restrike } else { .Fading })
+        } else {
+            s.timer += 1
+        }
+        .Restrike => enter(mut s, .Fading)
+        .Fading => {
+            s.faded_for += 1
+            if s.faded_for < BOLT_FADE_FRAMES && !s.bolt.is_empty() { return }
+            calm_down(mut s)
+            s.next_strike_in = 30 + rng.next_u16() % 200
+        }
+    }
+}
+
+priv fn enter(mut s: Thunderstorm, step: StormStep) {
+    s.step = step
+    s.timer = 0
+}
+
+pub impl System for Thunderstorm {
+    fn id(s: Self) -> str { "thunderstorm" }
+
+    fn layer(s: Self) -> RenderLayer { .Background }
+
+    fn drawn_before(s: Self) -> Option<str> { .Some("clouds") }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool { ctx.conditions.is_thunderstorm }
+
+    fn on_resize(mut s: Self, size: Size) { if !fits_storm(size) { calm_down(mut s) } }
+
+    fn on_moon_phase(mut s: Self, phase: f64) { s.moon_phase = phase }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {
+        let southern = ctx.state.location.latitude < 0.0
+        let spot = moon_spot(ctx.state.moon_sky, s.moon_phase, southern, ctx.size, ctx.horizon_y)
+        let moon: Option<(u16, u16)> = match spot {
+            .Some(at) if !ctx.conditions.sun.is_day => .Some((at.x, at.x + MOON_WIDTH))
+            _ => .None
+        }
+        storm_on(mut s, ctx.size, weathrz.util.less16(ctx.horizon_y, 1), moon, mut rng)
+        if s.flashing { commands.flash_screen = true }
+    }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        let color = bolt_color(ctx.colors.lightning[1])
+        for i in 0..s.shown {
+            let segment = s.bolt[i]
+            let ch = weathrz.glyphs.swap(ctx.state.glyphs, .Rain, segment.ch)
+            if segment.fork {
+                r.render_char(segment.x, segment.y, ch, faded(r, segment.y, color, FORK_FADE))
+            } else {
+                r.render_char_on(segment.x, segment.y, ch, color, bolt_halo(r, segment.y, color))
+            }
+        }
+    }
+}
+
+/// The painted sky lit up around the bolt; `Reset`, which changes nothing, without one.
+priv fn bolt_halo(r: weathrz.render.Renderer, y: u16, color: weathrz.render.Color) -> weathrz.render.Color {
+    let .Some(sky) = r.sky_row(y) else { return .Reset }
+    match (weathrz.render.rgb(sky), weathrz.render.rgb(color)) {
+        (.Some(behind), .Some(bolt)) => weathrz.render.mix(behind, bolt, BOLT_GLOW)
+        _ => .Reset
+    }
+}

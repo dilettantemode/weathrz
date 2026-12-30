@@ -1,0 +1,174 @@
+/// Reads theme files and lays them over each other.
+namespace weathrz.theme
+
+/// A colour as a theme file gives it: itself, or a palette slot by its place in `SLOT_NAMES`.
+@derive(Copy)
+priv enum Shade {
+    Fixed { color: weathrz.render.Color }
+    Slot { index: u64 }
+    DimSlot { index: u64 }
+}
+
+/// What the files read so far say for the day, or for the night.
+priv struct Half {
+    slots: [Option<weathrz.render.Color>; 15] = [Option<weathrz.render.Color>.None; 15]
+    elements: Map<str, Vec<Shade>> = []
+}
+
+priv struct Draft {
+    day: Half = Half {}
+    night: Half = Half {}
+    warnings: Vec<str> = []
+}
+
+priv fn slot_index(name: str) -> Option<u64> {
+    for i in 0..SLOT_NAMES.len() { if SLOT_NAMES[i] == name { return .Some(i) } }
+    .None
+}
+
+priv fn element_tiers(name: str) -> Option<u64> {
+    for element in ELEMENTS { if element.0 == name { return .Some(element.1) } }
+    .None
+}
+
+priv fn parse_plain_shade(raw: str) -> Option<Shade> {
+    if parse_concrete(raw) is .Some(color) { return .Some(.Fixed(color)) }
+    .Some(.Slot(slot_index(raw.trim())?))
+}
+
+priv fn parse_shade(value: toml.Value) -> Option<Shade> {
+    let .Str(raw) = value else { return .None }
+    let text = raw.trim()
+    if !text.starts_with("dim:") { return parse_plain_shade(text) }
+    match parse_plain_shade(text[4..])? {
+        .Fixed(color) => .Some(.Fixed(dim(color)))
+        .Slot(index) => .Some(.DimSlot(index))
+        .DimSlot(_) => .None
+    }
+}
+
+priv fn parse_shades(items: [toml.Value]) -> Option<Vec<Shade>> {
+    let shades: Vec<Shade> = []
+    for item in items { shades.push(parse_shade(item)?) }
+    .Some(shades)
+}
+
+/// Lays a theme file over what the draft holds. `origin` names the file in the warnings.
+priv fn read_layer(source: str, origin: str, mut draft: Draft) {
+    let root = toml.parse(weathrz.toml_text.unmarked(source)) catch {
+        e => {
+            draft.warnings.push("$origin: invalid TOML, ignoring file: ${weathrz.toml_text.mistake(source, e)}")
+            return
+        }
+    }
+    let .Table(entries) = root else { return }
+    for entry in weathrz.toml_text.sorted(entries.clone()) {
+        match entry.value {
+            .Str(_) if entry.key == "name" => ()
+            .Table(half) if entry.key == "day" => read_half(half, origin, "day", mut draft.day, mut draft.warnings)
+            .Table(half) if entry.key == "night" => read_half(half, origin, "night", mut draft.night, mut draft.warnings)
+            _ => draft.warnings.push("$origin: unknown key '${entry.key}' ignored")
+        }
+    }
+}
+
+priv fn read_half(entries: Vec<toml.Entry>, origin: str, name: str, mut half: Half, mut warnings: Vec<str>) {
+    for entry in weathrz.toml_text.sorted(entries.clone()) {
+        let key = entry.key
+        if key == "elements" {
+            if entry.value is .Table(elements) {
+                read_elements(elements, origin, name, mut half, mut warnings)
+            } else {
+                warnings.push("$origin: '$name.elements' must be a table")
+            }
+            continue
+        }
+        let .Some(slot) = slot_index(key) else {
+            warnings.push("$origin: unknown colour slot '$name.$key' ignored")
+            continue
+        }
+        let color: Option<weathrz.render.Color> = if entry.value is .Str(raw) { parse_concrete(raw) } else { .None }
+        if color is .None {
+            let shown = weathrz.toml_text.value(entry.value)
+            warnings.push(
+                "$origin: '$name.$key' = $shown is not a colour (use \"#rrggbb\", \"ansi:<name>\" or \"default\")",
+            )
+        } else {
+            half.slots[slot] = color
+        }
+    }
+}
+
+priv fn read_elements(entries: Vec<toml.Entry>, origin: str, name: str, mut half: Half, mut warnings: Vec<str>) {
+    for entry in weathrz.toml_text.sorted(entries.clone()) {
+        let place = "'$name.elements.${entry.key}'"
+        let .Some(tiers) = element_tiers(entry.key) else {
+            warnings.push("$origin: unknown element $place ignored")
+            continue
+        }
+        let parsed: Option<Vec<Shade>> = match entry.value {
+            .Array(items) => {
+                if items.is_empty() {
+                    warnings.push("$origin: $place is an empty list; ignored")
+                    continue
+                }
+                parse_shades(items)
+            }
+            _ => match parse_shade(entry.value) {
+                .Some(shade) => .Some(Vec.filled(tiers, shade))
+                .None => .None
+            }
+        }
+        let .Some(shades) = parsed else {
+            let shown = weathrz.toml_text.value(entry.value)
+            warnings.push("$origin: $place = $shown is not a colour, slot name or dim:<colour>; ignored")
+            continue
+        }
+        if shades.len() != tiers {
+            warnings.push("$origin: $place needs $tiers colours, got ${shades.len()}; adjusted")
+            let last = shades[shades.len() - 1]
+            while shades.len() < tiers { shades.push(last) }
+            shades.truncate(tiers)
+        }
+        half.elements.insert(entry.key.clone(), shades)
+    }
+}
+
+/// Takes the slots no file has set from the default theme, and says so.
+priv fn fill_missing_slots(mut d: Draft) {
+    let missing: Vec<str> = []
+    let fallback = Draft {}
+    for i in 0..SLOT_NAMES.len() {
+        if d.day.slots[i] is .Some(_) { continue }
+        if missing.is_empty() { read_layer(weathrz.assets.THEMES_DEFAULT, "built-in default", mut fallback) }
+        d.day.slots[i] = fallback.day.slots[i]
+        missing.push(SLOT_NAMES[i].clone())
+    }
+    if missing.is_empty() { return }
+    let names = weathrz.util.join(missing, ", ")
+    d.warnings.push("theme does not set colour slots $names; using the default theme's values")
+}
+
+/// The night keeps the day's colours where it has none of its own.
+priv fn draft_colors(d: Draft) -> ThemeColors {
+    let night = d.day.clone()
+    for i in 0..SLOT_NAMES.len() {
+        if d.night.slots[i] is .Some(_) { night.slots[i] = d.night.slots[i] }
+    }
+    d.night.elements.for_each { name, shades => night.elements.insert(name.clone(), shades.clone()) }
+    ThemeColors { day: half_colors(d.day), night: half_colors(night) }
+}
+
+priv fn half_colors(h: Half) -> ElementColors {
+    let palette: [weathrz.render.Color; 15] = [weathrz.render.Color.Reset; 15]
+    for i in 0..palette.len() { palette[i] = h.slots[i] ?? .Reset }
+    let colors = ElementColors.from_lookup { name =>
+        let shades = h.elements.lookup(name) ?? []
+        shades.map { shade => match shade {
+            .Fixed(color) => color
+            .Slot(index) => palette[index]
+            .DimSlot(index) => dim(palette[index])
+        } }
+    }
+    colors.with_palette(palette)
+}

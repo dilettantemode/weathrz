@@ -1,0 +1,276 @@
+/// The startup check against the latest GitHub release, and `--self-update`.
+///
+/// The startup check runs beside the scene and never stops the app: any network, rate-limit
+/// or parse problem simply means that there is no notice. A self-update downloads the release
+/// archive for this machine, checks it against the release's `SHA256SUMS` and swaps the binary
+/// inside for the running one.
+namespace weathrz.update_check
+
+pub const RELEASES_URL: str = "https://github.com/dilettantemode/weathrz/releases/latest"
+const RELEASE_BASE: str = "https://github.com/dilettantemode/weathrz/releases"
+const LATEST_API: str = "https://api.github.com/repos/dilettantemode/weathrz/releases/latest"
+const CONNECT_SECS: u64 = 3
+const TIMEOUT_SECS: u64 = 5
+const BIN: str = "weathrz"
+const SUMS: str = "SHA256SUMS"
+const MAX_ARCHIVE_BYTES: u64 = 67_108_864
+const MAX_BINARY_BYTES: u64 = 268_435_456
+const PRIVATE_DIR: u32 = 448
+const UNTAR_NS: u64 = 60_000_000_000
+
+/// Why there is no answer or no update, in words for the user.
+@derive(Eq, Show)
+pub struct Trouble { pub message: str }
+
+/// A newer published release than the running binary.
+@derive(Eq, Show)
+pub struct Update {
+    pub current: str
+    pub latest: str
+    /// The release's git tag as published (`v1.2.0`).
+    pub tag: str
+}
+
+pub fn Update.notice(u: Update) -> str {
+    "weathrz ${u.latest} is available (you have ${u.current}): $RELEASES_URL"
+}
+
+/// Where to get this release, for people who would rather install it themselves.
+pub fn Update.manual(u: Update) -> str { "download it from $RELEASE_BASE/tag/${u.tag}" }
+
+priv fn trouble(message: str) -> Trouble { Trouble { message: message.clone() } }
+
+/// What stands before the first `-` or `+`, as three numbers; missing ones are 0.
+priv fn version_numbers(version: str) -> Option<(u64, u64, u64)> {
+    let core = version.split("-")[0].split("+")[0].clone()
+    let numbers: Vec<u64> = []
+    for part in core.split(".") {
+        if part.starts_with("+") { return .None }
+        numbers.push(std.num.parse_u64(part) ?? return .None)
+    }
+    if numbers.len() > 3 { return .None }
+    .Some((numbers[0], numbers.get(1) ?? 0, numbers.get(2) ?? 0))
+}
+
+/// The tag becomes part of an address, so it may only hold what a version number does.
+priv fn is_plain_tag(tag: str) -> bool {
+    for c: u32 in tag.chars() {
+        let known = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        if !known && c != '.' && c != '-' && c != '+' { return false }
+    }
+    true
+}
+
+/// Compares two versions; tags may carry a leading `v`. Pre-release and build suffixes
+/// (`-rc.1`, `+meta`) are ignored, and anything unreadable counts as not newer.
+pub fn newer_than(current: str, tag: str) -> Option<Update> {
+    let name = tag.trim()
+    let latest = name.clone()
+    while latest.starts_with("v") || latest.starts_with("V") { latest = latest[1..].clone() }
+    let theirs = version_numbers(latest)?
+    let ours = version_numbers(current)?
+    if !is_plain_tag(name) || !(theirs > ours) { return .None }
+    .Some(Update { current: current.clone(), latest, tag: name })
+}
+
+/// Asks GitHub for the latest release: nothing when this build is current.
+pub fn check() -> Option<Update> needs { weathrz.http.Http } fails { Trouble } {
+    let req = weathrz.http.Request.get(LATEST_API)
+        .with_header("User-Agent", "weathrz/${weathrz.VERSION}")
+        .with_header("Accept", "application/vnd.github+json")
+        .with_timeouts(CONNECT_SECS, TIMEOUT_SECS)
+    let answer = weathrz.http.Http.fetch(req) catch {
+        e => fail trouble("cannot reach GitHub: ${reach_problem(e, LATEST_API, TIMEOUT_SECS)}")
+    }
+    if answer.status == 404 { fail trouble("no weathrz release is published on GitHub yet") }
+    if !answer.is_success() { fail trouble("GitHub answered HTTP ${answer.status}") }
+    let release = std.json.Value.parse(answer.body) catch { _ => fail trouble("unexpected answer from GitHub") }
+    let tag = release.get("tag_name") catch { _ => fail trouble("unexpected answer from GitHub") }
+    newer_than(weathrz.VERSION, tag.as_str() ?? fail trouble("unexpected answer from GitHub"))
+}
+
+priv fn reach_problem(e: weathrz.http.Error, url: str, timeout_secs: u64) -> str {
+    weathrz.error.NetworkError.of(e, url, timeout_secs).message()
+}
+
+/// Asks "Update now? [y/N]" when both ends are a terminal; anything but yes is no, and so is a
+/// signal (Ctrl-C) at the prompt.
+pub fn offer(signals: std.sys.SignalWatcher) -> bool
+    needs { std.sys.Stdio, std.sys.Signals, std.sys.Poll }
+{
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(2) { return false }
+    std.sys.Stdio.write_err_bytes(std.bytes.of_str("Update now? [y/N] ")) ?? ()
+    let line = typed_line(signals) ?? .None
+    if line is .None { std.sys.Stdio.eprintln("") }
+    is_yes(line ?? "")
+}
+
+const FROM_STDIN: std.sys.Token = std.sys.Token { raw: 0 }
+const FROM_SIGNALS: std.sys.Token = std.sys.Token { raw: 1 }
+
+/// The line the user typed, or nothing when a signal came first.
+priv fn typed_line(signals: std.sys.SignalWatcher) -> Option<str>
+    needs { std.sys.Stdio, std.sys.Signals, std.sys.Poll } fails { std.sys.IoError }
+{
+    let poller = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poller) ?? () }
+    std.sys.Poll.register(mut poller, 0, FROM_STDIN, std.sys.Interest.of(.Readable))?
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) {
+        std.sys.Poll.register_fd(mut poller, fd, FROM_SIGNALS, std.sys.Interest.of(.Readable))?
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    while events.is_empty() { let _ = std.sys.Poll.wait(mut poller, mut events, .None)? }
+    for event in events { if event.token == FROM_SIGNALS { return .None } }
+    let line = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in(mut line)?
+    .Some(line.to_str() ?? "")
+}
+
+priv fn is_yes(answer: str) -> bool {
+    let word = answer.trim().lower()
+    word == "y" || word == "yes"
+}
+
+/// The release archive for a machine: `weathrz-1.2.0-linux-x86_64.tar.gz`.
+priv fn archive_name(version: str, os: std.os.Os, cpu: std.os.CpuArch) -> Option<str> {
+    let system = match os { .Linux => "linux", .MacOs => "macos", _ => return .None }
+    let machine = match cpu { .X86_64 => "x86_64", .Aarch64 => "aarch64" }
+    .Some("$BIN-$version-$system-$machine.tar.gz")
+}
+
+/// The checksum that a `SHA256SUMS` file gives for `name`, in lower case.
+priv fn sum_for(sums: str, name: str) -> Option<str> {
+    for line in sums.split("\n") {
+        let words = line.trim().split(" ").filter { word => !word.is_empty() }
+        if words.len() != 2 || words[0].len() != 64 { continue }
+        if words[1] == name || words[1] == "*$name" { return .Some(words[0].lower()) }
+    }
+    .None
+}
+
+/// Downloads the release, checks it and puts its binary in the place of the running one.
+/// Returns the path that was replaced. On any failure the old binary is untouched.
+pub fn install(update: Update) -> str
+    needs { weathrz.http.Http, weathrz.http.Download, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { Trouble }
+{
+    let exe = try { std.sys.Fs.resolve(std.sys.Process.self_path()?)? } catch {
+        e => fail trouble("cannot find the running weathrz: $e")
+    }
+    let .Some(archive) = archive_name(update.latest, std.os.target(), std.os.host_cpu()) else {
+        fail trouble("there is no weathrz download for this system")
+    }
+    std.sys.Stdio.eprintln("Downloading weathrz ${update.latest} ...")
+    install_archive(update, archive, exe)?
+    exe
+}
+
+/// Everything happens in a folder beside `exe` that only this user can enter. Making it fails
+/// when the name is taken (a planted folder or link), so nobody can prepare what is unpacked,
+/// and it fails before the download when the binary's folder cannot be written.
+priv fn install_archive(update: Update, archive: str, exe: str)
+    needs { weathrz.http.Http, weathrz.http.Download, std.sys.Fs, std.sys.Process } fails { Trouble }
+{
+    let folder = std.path.parent(exe) catch { _ => fail trouble("$exe has no parent folder") }
+    let staging = std.path.join(folder, ".$BIN.update-${std.sys.Process.pid()}")
+    std.sys.Fs.create_dir_mode(staging, PRIVATE_DIR) catch { e => fail trouble("cannot write beside $exe: $e") }
+    defer { std.sys.Fs.remove_tree(staging) ?? () }
+    let binary = verified_binary(update, archive, staging)?
+    // Written beside `exe` and renamed over it, with the old file's permissions.
+    std.sys.Fs.write(exe, binary) catch { e => fail trouble("cannot replace $exe: $e") }
+}
+
+priv fn verified_binary(update: Update, archive: str, staging: str) -> Vec<u8>
+    needs { weathrz.http.Http, weathrz.http.Download, std.sys.Fs, std.sys.Process } fails { Trouble }
+{
+    let base = "$RELEASE_BASE/download/${update.tag}"
+    let wanted = published_sum("$base/$SUMS", archive)?
+    let path = std.path.join(staging, "archive.tar.gz")
+    let status = weathrz.http.Download.to_file("$base/$archive", path) catch {
+        e => fail trouble("cannot download $archive: ${reach_problem(e, base, 600)}")
+    }
+    if status == 404 { fail trouble("the release has no $archive") }
+    if status != 200 { fail trouble("cannot download $archive: HTTP $status") }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, MAX_ARCHIVE_BYTES) catch {
+        e => fail trouble("cannot read the download: $e")
+    }
+    if std.enc.hex_32(std.crypto.sha256(bytes)) != wanted {
+        fail trouble("$archive does not match its checksum in $SUMS; nothing was changed")
+    }
+    unpack(staging)?
+    let unpacked = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(staging, BIN), MAX_BINARY_BYTES) catch {
+        e => fail trouble("cannot read the unpacked $BIN: $e")
+    }
+    if unpacked.is_empty() { fail trouble("$archive holds an empty $BIN") }
+    unpacked.into_vec()
+}
+
+priv fn published_sum(url: str, archive: str) -> str needs { weathrz.http.Http } fails { Trouble } {
+    let req = weathrz.http.Request.get(url)
+    let answer = weathrz.http.Http.fetch(req) catch {
+        e => fail trouble("cannot download $SUMS: ${reach_problem(e, url, req.timeout_secs)}")
+    }
+    if answer.status == 404 { fail trouble("the release has no $SUMS to check the download with") }
+    if !answer.is_success() { fail trouble("cannot download $SUMS: HTTP ${answer.status}") }
+    sum_for(answer.body, archive) ?? fail trouble("the release has no $archive in its $SUMS")
+}
+
+/// Only the binary leaves the archive.
+priv fn unpack(staging: str) needs { std.sys.Process } fails { Trouble } {
+    let tar = std.sys.command("tar")
+    tar.args = ["-xzf", "archive.tar.gz", BIN]
+    std.sys.in_dir(mut tar, staging)
+    std.sys.timeout(mut tar, UNTAR_NS)
+    let ended = std.sys.Process.run_status(tar) catch {
+        e => fail trouble(if e.kind is .NotFound { "the tar program is not installed" } else { "cannot run tar: $e" })
+    }
+    if !(ended.status is .Code(0)) { fail trouble("cannot unpack the download: ${ended.stderr.trim()}") }
+}
+
+/// Installs `update` and tells the user how it went. Returns the exit code.
+pub fn install_and_report(update: Update) -> u8
+    needs { weathrz.http.Http, weathrz.http.Download, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+{
+    match try { install(update)? } {
+        .Ok(path) => {
+            std.sys.Stdio.eprintln("Updated $path to weathrz ${update.latest}.")
+            0
+        }
+        .Err(e) => {
+            std.sys.Stdio.eprintln("Update failed: ${e.message}\nTo update by hand: ${update.manual()}")
+            1
+        }
+    }
+}
+
+/// `--self-update`: returns the exit code.
+pub fn self_update() -> u8
+    needs { weathrz.http.Http, weathrz.http.Download, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+{
+    std.sys.Stdio.eprintln("Checking GitHub for a newer weathrz...")
+    let found = check() catch {
+        e => {
+            std.sys.Stdio.eprintln("--self-update: ${e.message}")
+            return 1
+        }
+    }
+    let .Some(update) = found else {
+        std.sys.Stdio.eprintln("weathrz ${weathrz.VERSION} is the latest release.")
+        return 0
+    }
+    std.sys.Stdio.eprintln(update.notice())
+    install_and_report(update)
+}
+
+/// Shows a newer release found while the scene ran, and offers to install it after a clean quit.
+/// Returns the exit code.
+pub fn after_exit(update: Update, clean: bool, signals: std.sys.SignalWatcher) -> u8
+    needs {
+        weathrz.http.Http, weathrz.http.Download, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Signals, std.sys.Poll,
+    }
+{
+    std.sys.Stdio.eprintln(update.notice())
+    if clean && offer(signals) { return install_and_report(update) }
+    std.sys.Stdio.eprintln("Run `weathrz --self-update` whenever you want it.")
+    0
+}

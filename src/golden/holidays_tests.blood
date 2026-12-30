@@ -1,0 +1,41 @@
+namespace weathrz.golden.holidays
+
+test "the lanterns rise as recorded" {
+    assert weathrz.golden.changed("waisak_lanterns") { _, _ => weathrz.animation.Lanterns.new() } == []
+}
+
+test "the ornaments hang as recorded" {
+    assert weathrz.golden.changed("holiday_hangings") { _, _ => weathrz.animation.Hangings.new() } == []
+}
+
+test "the bunting hangs as recorded" {
+    assert weathrz.golden.changed("holiday_bunting") { _, _ => weathrz.animation.Bunting.new() } == []
+}
+
+test "the flags fly as recorded" {
+    assert weathrz.golden.changed("holiday_flag") { _, _ => weathrz.animation.Flagpole.new() } == []
+}
+
+test "the bonfire burns as recorded" {
+    assert weathrz.golden.changed("holiday_bonfire") { _, _ => weathrz.animation.Bonfire.new() } == []
+}
+
+test "the powder puffs as recorded" {
+    assert weathrz.golden.changed("holi_colours") { _, _ => weathrz.animation.HoliColours.new() } == []
+}
+
+test "the water flies as recorded" {
+    assert weathrz.golden.changed("songkran_water") { _, _ => weathrz.animation.Songkran.new() } == []
+}
+
+test "the yard is set out as recorded" {
+    assert weathrz.golden.changed("holiday_ground") { _, _ => weathrz.animation.HolidayGround.new() } == []
+}
+
+test "the cars drive as recorded" {
+    assert weathrz.golden.changed("mudik_cars") { _, _ => weathrz.animation.MudikCars.new() } == []
+}
+
+test "the confetti falls as recorded" {
+    assert weathrz.golden.changed("carnival_confetti") { _, _ => weathrz.animation.Confetti.new() } == []
+}

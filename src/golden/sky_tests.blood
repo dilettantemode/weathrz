@@ -1,0 +1,14 @@
+namespace weathrz.golden.sky
+
+test "the stars come out as recorded" { assert weathrz.golden.changed("stars", stars) == [] }
+test "the moon comes out as recorded" { assert weathrz.golden.changed("moon", moon) == [] }
+test "the sun comes out as recorded" { assert weathrz.golden.changed("sun", sun) == [] }
+test "the clouds come out as recorded" { assert weathrz.golden.changed("clouds", clouds) == [] }
+test "near rain comes out as recorded" { assert weathrz.golden.changed("rain", near_rain) == [] }
+test "far rain comes out as recorded" { assert weathrz.golden.changed("rain_far", far_rain) == [] }
+test "snow comes out as recorded" { assert weathrz.golden.changed("snow", snow) == [] }
+test "fog comes out as recorded" { assert weathrz.golden.changed("fog", fog) == [] }
+test "lightning comes out as recorded" { assert weathrz.golden.changed("thunderstorm", thunderstorm) == [] }
+test "the leaves come out as recorded" { assert weathrz.golden.changed("leaves", leaves) == [] }
+test "the smoke comes out as recorded" { assert weathrz.golden.changed("chimney_smoke", smoke) == [] }
+test "the fireflies come out as recorded" { assert weathrz.golden.changed("fireflies", fireflies) == [] }

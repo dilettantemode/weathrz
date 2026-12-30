@@ -1,0 +1,47 @@
+/// The man page, written from the command line's own definition.
+namespace weathrz.manpage
+
+/// Text that `man` prints as it is.
+priv fn roff(text: str) -> str {
+    let plain = text.replace("\\", "\\e").replace("-", "\\-")
+    let lines = plain.split("\n").map { line => if line.starts_with(".") || line.starts_with("'") { "\\&$line" } else { line.clone() } }
+    weathrz.util.join(lines, "\n")
+}
+
+/// The `Options:` rows of the help page: how an option is written, and what it does.
+priv fn options() -> Vec<(str, str)> {
+    let help = cli.help(cli.with_wrap(weathrz.cli.spec(), 0), cli.ROOT_CMD, .Long)
+    let rows: Vec<(str, str)> = []
+    let inside = false
+    for line in help.split("\n") {
+        if line == "Options:" { inside = true; continue }
+        let row = line.trim()
+        if !inside || row.is_empty() { continue }
+        let parts = row.split("  ")
+        rows.push((parts[0].clone(), row[parts[0].len()..].trim()))
+    }
+    rows
+}
+
+pub fn text() -> str {
+    let out = ".TH weathrz 1 \"\" \"weathrz ${weathrz.VERSION}\"\n"
+    out.push(".SH NAME\nweathrz \\- ${roff(weathrz.cli.TAGLINE)}\n")
+    out.push(".SH SYNOPSIS\n\\fBweathrz\\fR [OPTIONS]\n")
+    out.push(".SH DESCRIPTION\n${roff(weathrz.cli.CREDITS).replace("\n\n", "\n.PP\n")}\n")
+    out.push(".SH OPTIONS\n")
+    for row in options() { out.push(".TP\n\\fB${roff(row.0)}\\fR\n${roff(row.1)}\n") }
+    out.push(".SH CONDITIONS\n.nf\n${roff(weathrz.cli.conditions())}.fi\n")
+    out.push(".SH VERSION\nv${weathrz.VERSION}\n")
+    out
+}
+
+/// `blood run weathrz.manpage.main -- dist/weathrz.1` writes the page there; no path prints it.
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(path) = std.sys.Env.arg(0) else {
+        std.sys.Stdio.write_out(std.bytes.of_str(text()))?
+        return
+    }
+    std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+    std.sys.Fs.write_atomic(path, std.bytes.of_str(text()))?
+    std.sys.Stdio.eprintln("Generated $path")
+}

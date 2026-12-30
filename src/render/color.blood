@@ -1,0 +1,199 @@
+/// Terminal colours, and what a terminal with fewer of them shows instead.
+namespace weathrz.render
+
+@derive(Copy, Eq, Show)
+pub enum Color {
+    /// The terminal's own colour.
+    Reset
+    Black
+    DarkGrey
+    Red
+    DarkRed
+    Green
+    DarkGreen
+    Yellow
+    DarkYellow
+    Blue
+    DarkBlue
+    Magenta
+    DarkMagenta
+    Cyan
+    DarkCyan
+    White
+    Grey
+    Ansi { n: u8 }
+    Rgb { r: u8, g: u8, b: u8 }
+}
+
+@derive(Copy, Eq, Show)
+pub struct Rgb { pub r: u8, pub g: u8, pub b: u8 }
+
+@derive(Copy, Eq, Show)
+pub enum ColorSupport { None, Basic, Ansi256, TrueColor }
+
+const CUBE_LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255]
+
+const BASIC: [(Color, Rgb); 16] = [
+    (Color.Black, Rgb { r: 0, g: 0, b: 0 }),
+    (Color.DarkRed, Rgb { r: 205, g: 0, b: 0 }),
+    (Color.DarkGreen, Rgb { r: 0, g: 205, b: 0 }),
+    (Color.DarkYellow, Rgb { r: 205, g: 205, b: 0 }),
+    (Color.DarkBlue, Rgb { r: 0, g: 0, b: 238 }),
+    (Color.DarkMagenta, Rgb { r: 205, g: 0, b: 205 }),
+    (Color.DarkCyan, Rgb { r: 0, g: 205, b: 205 }),
+    (Color.Grey, Rgb { r: 229, g: 229, b: 229 }),
+    (Color.DarkGrey, Rgb { r: 127, g: 127, b: 127 }),
+    (Color.Red, Rgb { r: 255, g: 0, b: 0 }),
+    (Color.Green, Rgb { r: 0, g: 255, b: 0 }),
+    (Color.Yellow, Rgb { r: 255, g: 255, b: 0 }),
+    (Color.Blue, Rgb { r: 92, g: 92, b: 255 }),
+    (Color.Magenta, Rgb { r: 255, g: 0, b: 255 }),
+    (Color.Cyan, Rgb { r: 0, g: 255, b: 255 }),
+    (Color.White, Rgb { r: 255, g: 255, b: 255 }),
+]
+
+/// How many colours the terminal takes, going by its environment.
+pub fn ColorSupport.detect(is_tty: bool) -> ColorSupport needs { std.sys.Env } {
+    let term = std.sys.Env.var("TERM") ?? ""
+    if std.sys.Env.var("NO_COLOR") is .Some(_) || term == "dumb" || !is_tty { return .None }
+    let colorterm = std.sys.Env.var("COLORTERM") ?? ""
+    if colorterm == "truecolor" || colorterm == "24bit" {
+        .TrueColor
+    } else if term.contains("256color") {
+        .Ansi256
+    } else {
+        .Basic
+    }
+}
+
+/// `color`, or the nearest one a terminal with this support can show.
+pub fn ColorSupport.adjust(support: ColorSupport, color: Color) -> Color {
+    match support {
+        .None => .Reset
+        .Basic => match color {
+            .Rgb { r, g, b } => nearest_basic(Rgb { r, g, b })
+            .Ansi(_) => .White
+            _ => color
+        }
+        .Ansi256 => match color {
+            .Rgb { r, g, b } => .Ansi(nearest_256(Rgb { r, g, b }))
+            _ => color
+        }
+        .TrueColor => color
+    }
+}
+
+priv fn distance(a: Rgb, b: Rgb) -> i32 {
+    let r = a.r.to_i32() - b.r.to_i32()
+    let g = a.g.to_i32() - b.g.to_i32()
+    let blue = a.b.to_i32() - b.b.to_i32()
+    r * r + g * g + blue * blue
+}
+
+priv fn nearest_level(value: u8) -> u8 {
+    let best: u8 = 0
+    let best_gap: i32 = 256
+    for i in 0..CUBE_LEVELS.len() {
+        let gap = (CUBE_LEVELS[i].to_i32() - value.to_i32()).abs()
+        if gap < best_gap {
+            best = i.to_u8()
+            best_gap = gap
+        }
+    }
+    best
+}
+
+pub fn nearest_256(c: Rgb) -> u8 {
+    let ri = nearest_level(c.r)
+    let gi = nearest_level(c.g)
+    let bi = nearest_level(c.b)
+    let cube = Rgb { r: CUBE_LEVELS[ri.to_u64()], g: CUBE_LEVELS[gi.to_u64()], b: CUBE_LEVELS[bi.to_u64()] }
+    let average = (c.r.to_i32() + c.g.to_i32() + c.b.to_i32()) / 3
+    let grey_index = (std.num.clamp(average - 8, 0, 230) / 10).to_u8()
+    let level: u8 = 8 + 10 * grey_index
+    if distance(c, Rgb { r: level, g: level, b: level }) < distance(c, cube) {
+        232 + grey_index
+    } else {
+        16 + 36 * ri + 6 * gi + bi
+    }
+}
+
+pub fn nearest_basic(c: Rgb) -> Color {
+    let best = Color.White
+    let best_gap = std.i32.MAX
+    for entry in BASIC {
+        let gap = distance(c, entry.1)
+        if gap < best_gap {
+            best = entry.0
+            best_gap = gap
+        }
+    }
+    best
+}
+
+/// The colour a named or numbered one usually shows as; nothing for `Reset`.
+pub fn rgb(color: Color) -> Option<Rgb> {
+    match color {
+        .Reset => .None
+        .Rgb { r, g, b } => .Some(Rgb { r, g, b })
+        .Ansi(n) => if n >= 232 {
+            let level: u8 = 8 + 10 * (n - 232)
+            .Some(Rgb { r: level, g: level, b: level })
+        } else if n >= 16 {
+            let at = (n - 16).to_u64()
+            .Some(Rgb { r: CUBE_LEVELS[at / 36], g: CUBE_LEVELS[at / 6 % 6], b: CUBE_LEVELS[at % 6] })
+        } else {
+            .Some(BASIC[n.to_u64()].1)
+        }
+        _ => {
+            for entry in BASIC {
+                if entry.0 == color { return .Some(entry.1) }
+            }
+            .None
+        }
+    }
+}
+
+priv fn channel(a: u8, b: u8, amount: f32) -> u8 {
+    (a.to_f32() + (b.to_f32() - a.to_f32()) * amount).round().to_u8()
+}
+
+/// `from` moved toward `to`: 0 leaves it, 1 replaces it.
+pub fn mix(from: Rgb, to: Rgb, amount: f32) -> Color {
+    .Rgb { r: channel(from.r, to.r, amount), g: channel(from.g, to.g, amount), b: channel(from.b, to.b, amount) }
+}
+
+priv fn push_basic(mut out: std.bytes.Bytes, color: Color) -> bool {
+    let n: u64 = match color {
+        .Black => 0, .DarkRed => 1, .DarkGreen => 2, .DarkYellow => 3
+        .DarkBlue => 4, .DarkMagenta => 5, .DarkCyan => 6, .Grey => 7
+        .DarkGrey => 8, .Red => 9, .Green => 10, .Yellow => 11
+        .Blue => 12, .Magenta => 13, .Cyan => 14, .White => 15
+        _ => return false
+    }
+    out.push_str("8;5;")
+    out.push_u64(n)
+    true
+}
+
+/// The escape that turns `color` on, for the text or for the ground behind it.
+pub fn push_sgr(mut out: std.bytes.Bytes, color: Color, foreground: bool) {
+    out.push_str(if foreground { "\u{1b}[3" } else { "\u{1b}[4" })
+    match color {
+        .Reset => out.push_str("9")
+        .Ansi(n) => {
+            out.push_str("8;5;")
+            out.push_u64(n.to_u64())
+        }
+        .Rgb { r, g, b } => {
+            out.push_str("8;2;")
+            out.push_u64(r.to_u64())
+            out.push_str(";")
+            out.push_u64(g.to_u64())
+            out.push_str(";")
+            out.push_u64(b.to_u64())
+        }
+        _ => { let _ = push_basic(mut out, color) }
+    }
+    out.push_str("m")
+}

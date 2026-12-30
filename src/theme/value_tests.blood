@@ -1,0 +1,45 @@
+namespace weathrz.theme
+
+test "dims colours for night" {
+    assert dim(.Rgb { r: 200, g: 100, b: 50 }) == .Rgb { r: 110, g: 55, b: 28 }
+    assert dim(.Magenta) == .DarkMagenta
+    assert dim(.Yellow) == .DarkYellow
+    assert dim(.White) == .Grey
+    assert dim(.DarkRed) == .DarkRed
+    assert dim(.Reset) == .Reset
+}
+
+test "parses hex in any case with blanks around it" {
+    assert parse_concrete("#7aa2f7") == .Some(.Rgb { r: 0x7a, g: 0xa2, b: 0xf7 })
+    assert parse_concrete("  #FFFFFF ") == .Some(.Rgb { r: 255, g: 255, b: 255 })
+}
+
+test "parses every ansi name" {
+    assert parse_concrete("ansi:black") == .Some(.Black)
+    assert parse_concrete("ansi:dark_red") == .Some(.DarkRed)
+    assert parse_concrete("ansi:dark_green") == .Some(.DarkGreen)
+    assert parse_concrete("ansi:dark_yellow") == .Some(.DarkYellow)
+    assert parse_concrete("ansi:dark_blue") == .Some(.DarkBlue)
+    assert parse_concrete("ansi:dark_magenta") == .Some(.DarkMagenta)
+    assert parse_concrete("ansi:dark_cyan") == .Some(.DarkCyan)
+    assert parse_concrete("ansi:grey") == .Some(.Grey)
+    assert parse_concrete("ansi:dark_grey") == .Some(.DarkGrey)
+    assert parse_concrete("ansi:red") == .Some(.Red)
+    assert parse_concrete("ansi:green") == .Some(.Green)
+    assert parse_concrete("ansi:yellow") == .Some(.Yellow)
+    assert parse_concrete("ansi:blue") == .Some(.Blue)
+    assert parse_concrete("ansi:magenta") == .Some(.Magenta)
+    assert parse_concrete("ansi:cyan") == .Some(.Cyan)
+    assert parse_concrete("ansi:white") == .Some(.White)
+}
+
+test "parses default as the terminal's own colour" {
+    assert parse_concrete("default") == .Some(.Reset)
+}
+
+test "rejects malformed values" {
+    let bad = [
+        "", "#12345", "#1234567", "#gggggg", "#ééé", "ansi:orange", "ansi:", "red", "rgb(1,2,3)", "Default",
+    ]
+    for raw in bad { assert parse_concrete(raw) == .None }
+}

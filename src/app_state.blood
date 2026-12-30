@@ -1,0 +1,199 @@
+/// What the app knows right now: the reading, the place, and the status bar made from them.
+namespace weathrz.app_state
+
+const WARM_C: f64 = 15.0
+const SPINNER: [u32; 4] = ['|', '/', '-', '\\']
+const SPIN_EVERY_NS: u64 = 100_000_000
+
+pub struct AppState {
+    pub current_weather: Option<weathrz.weather.WeatherData> = Option<weathrz.weather.WeatherData>.None
+    pub is_offline: bool = false
+    pub weather_conditions: weathrz.weather.WeatherConditions = weathrz.weather.WeatherConditions {}
+    pub location: weathrz.weather.WeatherLocation
+    pub city_name: Option<str> = Option<str>.None
+    pub location_display: weathrz.config.LocationDisplay = weathrz.config.LocationDisplay.Coordinates
+    pub hide_location: bool = false
+    pub units: weathrz.weather.WeatherUnits = weathrz.weather.METRIC
+    pub icon_mode: weathrz.config.IconMode = weathrz.config.IconMode.Ascii
+    pub greeting: Option<weathrz.hud.Greeting> = Option<weathrz.hud.Greeting>.None
+    pub air_quality: Option<weathrz.weather.AirQuality> = Option<weathrz.weather.AirQuality>.None
+    pub sun_sky: Option<weathrz.astro.SunSky> = Option<weathrz.astro.SunSky>.None
+    pub moon_sky: Option<weathrz.astro.MoonSky> = Option<weathrz.astro.MoonSky>.None
+    pub glyphs: weathrz.glyphs.Glyphs = weathrz.glyphs.Glyphs.Unicode
+    pub reading_at: Option<weathrz.time.Utc> = Option<weathrz.time.Utc>.None
+    pub offline_age: Option<str> = Option<str>.None
+    pub cached_weather_info: str = ""
+    pub cached_hud_segments: Vec<weathrz.hud.HudSegment> = []
+    pub weather_info_needs_update: bool = true
+    /// The bar cut to `fitted_width`, until the bar or the width changes.
+    priv fitted_hud: Vec<weathrz.hud.HudSegment> = []
+    priv fitted_width: Option<u16> = Option<u16>.None
+    pub spinner_frame: u64 = 0
+    pub spinner_moved_ns: u64 = 0
+}
+
+pub fn AppState.new(location: weathrz.weather.WeatherLocation) -> AppState { AppState { location } }
+
+pub fn AppState.update_weather(mut s: AppState, move weather: weathrz.weather.WeatherData) {
+    let storm = weather.condition.is_thunderstorm()
+    s.weather_conditions = weathrz.weather.WeatherConditions {
+        is_thunderstorm: storm,
+        is_snowing: weather.condition.is_snowing(),
+        is_raining: weather.condition.is_raining() && !storm,
+        is_cloudy: weather.condition.is_cloudy(),
+        is_foggy: weather.condition.is_foggy(),
+        is_overcast: weather.condition is .Overcast,
+        sun: weather.sun,
+    }
+    s.current_weather = .Some(move weather)
+    s.is_offline = false
+    s.weather_info_needs_update = true
+}
+
+pub fn AppState.set_location(mut s: AppState, location: weathrz.weather.WeatherLocation, move city: Option<str>) {
+    s.location = location
+    s.city_name = move city
+    s.current_weather = .None
+    s.air_quality = .None
+    s.is_offline = false
+    s.weather_info_needs_update = true
+}
+
+pub fn AppState.set_offline_mode(mut s: AppState, offline: bool) {
+    s.is_offline = offline
+    s.weather_info_needs_update = true
+}
+
+pub fn AppState.set_icon_mode(mut s: AppState, mode: weathrz.config.IconMode) {
+    s.icon_mode = mode
+    s.weather_info_needs_update = true
+}
+
+pub fn AppState.set_air_quality(mut s: AppState, reading: weathrz.weather.AirQuality) {
+    s.air_quality = .Some(reading)
+    s.weather_info_needs_update = true
+}
+
+pub fn AppState.fresh_aqi(s: AppState, now: weathrz.time.Utc) -> Option<u16> {
+    let .Some(reading) = s.air_quality else { return .None }
+    if reading.is_stale(now) { .None } else { .Some(reading.us_aqi) }
+}
+
+/// Forgets an air quality reading that is too old; true when it did.
+pub fn AppState.drop_stale_air_quality(mut s: AppState, now: weathrz.time.Utc) -> bool {
+    let .Some(reading) = s.air_quality else { return false }
+    if !reading.is_stale(now) { return false }
+    s.air_quality = .None
+    s.weather_info_needs_update = true
+    true
+}
+
+pub fn AppState.set_offline_age(mut s: AppState, move age: Option<str>) {
+    if s.offline_age != age {
+        s.offline_age = move age
+        s.weather_info_needs_update = true
+    }
+}
+
+pub fn AppState.set_greeting(mut s: AppState, move greeting: Option<weathrz.hud.Greeting>) {
+    if s.greeting != greeting {
+        s.greeting = move greeting
+        s.weather_info_needs_update = true
+    }
+}
+
+/// Turns the loading spinner, ten times a second at most.
+pub fn AppState.update_loading_animation(mut s: AppState, now_ns: u64) {
+    if now_ns >= s.spinner_moved_ns + SPIN_EVERY_NS {
+        s.spinner_frame = (s.spinner_frame + 1) % SPINNER.len()
+        s.spinner_moved_ns = now_ns
+        s.weather_info_needs_update = true
+    }
+}
+
+pub fn AppState.spinner(s: AppState) -> u32 { SPINNER[s.spinner_frame] }
+
+/// The place as the bar names it, or nothing when the user hides it.
+pub fn AppState.location_label(s: AppState) -> Option<str> {
+    if s.hide_location { return .None }
+    let latitude = degrees(s.location.latitude, "N", "S")
+    let coords = "$latitude, ${degrees(s.location.longitude, "E", "W")}"
+    let .Some(city) = s.city_name else { return .Some(coords) }
+    .Some(match s.location_display {
+        .Coordinates => coords
+        .City => city.clone()
+        .Mixed => "$city ($coords)"
+    })
+}
+
+/// `74.01°W`
+priv fn degrees(value: f64, positive: str, negative: str) -> str {
+    let side = if value >= 0.0 { positive } else { negative }
+    "${weathrz.util.fixed(if value >= 0.0 { value } else { -value }, 2)}°$side"
+}
+
+/// The bar for the current reading. Offline, the forecast is too old to show.
+priv fn reading_segments(
+    s: AppState, reading: weathrz.weather.WeatherData, mode: weathrz.config.IconMode, now: weathrz.time.Utc,
+) -> Vec<weathrz.hud.HudSegment> {
+    let weather = reading.clone()
+    if s.is_offline { weather.outlook = [] }
+    let bar = weathrz.hud.weather_segments(
+        weather, s.units, s.is_offline, s.location_label(), s.fresh_aqi(now), mode,
+    )
+    if s.offline_age is .Some(age) {
+        for part in mut bar { if part.role == .Offline { part.text.push(" · $age") } }
+    }
+    bar
+}
+
+/// Builds the bar again when something in it changed.
+pub fn AppState.update_cached_info(mut s: AppState, now: weathrz.time.Utc) {
+    if !s.weather_info_needs_update { return }
+    let words: Vec<weathrz.hud.HudSegment> = match s.current_weather {
+        .Some(reading) => reading_segments(s, reading, .Ascii, now)
+        .None => {
+            let waiting = if s.is_offline {
+                weathrz.text.OFFLINE_RETRYING.clone()
+            } else {
+                "${weathrz.text.WEATHER}: ${weathrz.text.LOADING}... ${std.text.from_scalar(s.spinner())}"
+            }
+            [weathrz.hud.segment(.Plain, waiting)]
+        }
+    }
+    s.cached_weather_info = weathrz.util.join(words.map { part => part.text.clone() }, "")
+    let bar = weathrz.hud.greeting_segments(s.greeting, s.icon_mode)
+    match s.current_weather {
+        .Some(reading) if s.icon_mode == .Nerd => bar.append_move(reading_segments(s, reading, .Nerd, now))
+        _ => bar.append_move(words)
+    }
+    s.cached_hud_segments = bar
+    s.fitted_width = .None
+    s.weather_info_needs_update = false
+}
+
+/// The bar cut to the pane's width.
+pub fn AppState.hud_bar(mut s: AppState, width: u16) -> view Vec<weathrz.hud.HudSegment> {
+    if s.fitted_width != .Some(width) {
+        s.fitted_hud = weathrz.hud.fit(s.cached_hud_segments, width, s.icon_mode)
+        s.fitted_width = .Some(width)
+    }
+    s.fitted_hud
+}
+
+pub fn AppState.should_show_sun(s: AppState) -> bool {
+    if !s.weather_conditions.sun.is_day { return false }
+    match s.current_weather {
+        .Some(weather) => weather.condition is .Clear | .PartlyCloudy | .Cloudy
+        .None => false
+    }
+}
+
+pub fn AppState.should_show_fireflies(s: AppState) -> bool {
+    let now = s.weather_conditions
+    if now.sun.is_day || now.is_raining || now.is_thunderstorm || now.is_snowing { return false }
+    match s.current_weather {
+        .Some(weather) => weather.temperature > WARM_C && weather.condition is .Clear | .PartlyCloudy
+        .None => false
+    }
+}

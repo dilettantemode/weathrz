@@ -1,0 +1,5 @@
+namespace weathrz.golden.yard
+
+test "the scene looks as recorded" {
+    assert weathrz.golden.changed_by("world") { s => replay(s) } == []
+}

@@ -1,0 +1,21 @@
+namespace weathrz.glyphs
+
+test "unicode swaps only the listed characters" {
+    assert swap(.Ascii, .Rain, '|') == '|'
+    assert swap(.Unicode, .Rain, '|') == '│'
+    assert swap(.Unicode, .Rain, '\\') == '╲'
+    assert swap(.Unicode, .Star, '*') == '✦'
+    assert swap(.Unicode, .Snow, '*') == '❄'
+    assert swap(.Unicode, .Fog, '~') == '░'
+    assert swap(.Unicode, .Cloth, '=') == '█'
+    assert swap(.Unicode, .Cloth, '@') == '@'
+    assert swap(.Unicode, .Rain, ',') == ','
+}
+
+test "glyph styles parse and unknown ones warn" {
+    assert parse("") is .Ok(.Unicode)
+    assert parse("ascii") is .Ok(.Ascii)
+    assert parse(" unicode ") is .Ok(.Unicode)
+    assert parse("fine") is .Ok(.Fine)
+    assert parse("braille") is .Err(why) && why.contains("braille")
+}

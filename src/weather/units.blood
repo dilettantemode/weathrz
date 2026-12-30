@@ -1,0 +1,58 @@
+/// Conversions between the units a reading is kept in and the ones a user reads.
+namespace weathrz.weather
+
+const KMH_PER_MS: f64 = 3.6
+const MPH_PER_MS: f64 = 2.236936
+const KN_PER_MS: f64 = 1.943844
+const MM_PER_INCH: f64 = 25.4
+
+pub fn celsius_to_fahrenheit(celsius: f64) -> f64 { celsius * 9.0 / 5.0 + 32.0 }
+pub fn fahrenheit_to_celsius(fahrenheit: f64) -> f64 { (fahrenheit - 32.0) * 5.0 / 9.0 }
+pub fn ms_to_kmh(ms: f64) -> f64 { ms * KMH_PER_MS }
+pub fn kmh_to_ms(kmh: f64) -> f64 { kmh / KMH_PER_MS }
+
+/// Celsius in the user's unit, with the unit's symbol.
+pub fn format_temperature(celsius: f64, unit: TemperatureUnit) -> (f64, str) {
+    match unit {
+        .Celsius => (celsius, "°C")
+        .Fahrenheit => (celsius_to_fahrenheit(celsius), "°F")
+    }
+}
+
+/// Metres a second in the user's unit, with the unit's symbol.
+pub fn format_wind_speed(ms: f64, unit: WindSpeedUnit) -> (f64, str) {
+    match unit {
+        .Ms => (ms, "m/s")
+        .Kmh => (ms_to_kmh(ms), "km/h")
+        .Mph => (ms * MPH_PER_MS, "mph")
+        .Kn => (ms * KN_PER_MS, "kn")
+    }
+}
+
+/// Millimetres in the user's unit, with the unit's symbol.
+pub fn format_precipitation(mm: f64, unit: PrecipitationUnit) -> (f64, str) {
+    match unit {
+        .Mm => (mm, "mm")
+        .Inch => (mm / MM_PER_INCH, "in")
+    }
+}
+
+/// A temperature in `unit`, as Celsius.
+pub fn normalize_temperature(value: f64, unit: TemperatureUnit) -> f64 {
+    match unit { .Celsius => value, .Fahrenheit => fahrenheit_to_celsius(value) }
+}
+
+/// A speed in `unit`, as metres a second.
+pub fn normalize_wind_speed(value: f64, unit: WindSpeedUnit) -> f64 {
+    match unit {
+        .Ms => value
+        .Kmh => kmh_to_ms(value)
+        .Mph => value / MPH_PER_MS
+        .Kn => value / KN_PER_MS
+    }
+}
+
+/// A depth in `unit`, as millimetres.
+pub fn normalize_precipitation(value: f64, unit: PrecipitationUnit) -> f64 {
+    match unit { .Mm => value, .Inch => value * MM_PER_INCH }
+}

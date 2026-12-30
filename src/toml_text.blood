@@ -1,0 +1,111 @@
+/// TOML values and mistakes, put the way a warning shows them.
+namespace weathrz.toml_text
+
+priv fn has_control(text: str) -> bool {
+    for c: u32 in text.chars() {
+        if c < 32 && c != '\t' && c != '\n' || c == 127 { return true }
+    }
+    false
+}
+
+priv fn longest_run(text: str, of: u32) -> u64 {
+    let best: u64 = 0
+    let run: u64 = 0
+    for c: u32 in text.chars() {
+        run = if c == of { run + 1 } else { 0 }
+        best = std.num.max(best, run)
+    }
+    best
+}
+
+/// The text with TOML's escapes; `block` is for `"""`, where a new line and two quotes are fine.
+priv fn escaped(text: str, block: bool) -> str {
+    let out = ""
+    let quotes: u64 = 0
+    let allowed: u64 = if block { 2 } else { 0 }
+    for c: u32 in text.chars() {
+        quotes = if c == '"' { quotes + 1 } else { 0 }
+        if quotes > allowed {
+            out.push("\\\"")
+            quotes = 0
+            continue
+        }
+        match c {
+            '\u{8}' => out.push("\\b")
+            '\t' => out.push("\\t")
+            '\n' => out.push(if block { "\n" } else { "\\n" })
+            '\u{c}' => out.push("\\f")
+            '\r' => out.push("\\r")
+            '\\' => out.push("\\\\")
+            _ => if c < 32 || c == 127 {
+                out.push("\\u00")
+                out.push_scalar(std.enc.hex_digit_upper((c / 16).to_u64()).to_u32())
+                out.push_scalar(std.enc.hex_digit_upper((c % 16).to_u64()).to_u32())
+            } else {
+                out.push_scalar(c)
+            }
+        }
+    }
+    out
+}
+
+priv fn basic(text: str) -> str { "\"${escaped(text, false)}\"" }
+
+/// On one line and without escapes, when the text allows it.
+priv fn simply_quoted(text: str) -> Option<str> {
+    if has_control(text) || text.contains("\n") { return .None }
+    if !text.contains("\\") && !text.contains("\"") { return .Some(basic(text)) }
+    if !text.contains("'") { .Some("'$text'") } else { .None }
+}
+
+priv fn string(text: str) -> str {
+    if simply_quoted(text) is .Some(simple) { return simple.clone() }
+    let block = text.contains("\n")
+    let start = if block { "\n" } else { "" }
+    let long = "\"\"\"$start${escaped(text, true)}\"\"\""
+    if !has_control(text) {
+        if !text.contains("\\") && longest_run(text, '"') < 3 { return long }
+        if longest_run(text, '\'') < 3 { return "'''$start$text'''" }
+    }
+    if block { long } else { basic(text) }
+}
+
+priv fn key(name: str) -> str {
+    if toml.is_valid_bare_key(name) { name.clone() } else { simply_quoted(name) ?? basic(name) }
+}
+
+/// The text without the mark that some Windows editors put first in a file.
+pub fn unmarked(text: str) -> str { text.strip_prefix("\u{feff}") ?? text.clone() }
+
+/// The members of a table in the order of their names, which is how warnings go through them.
+pub fn sorted(move entries: Vec<toml.Entry>) -> Vec<toml.Entry> {
+    entries.sort_by { a, b => std.text.cmp(a.key, b.key) }
+    move entries
+}
+
+/// The value on one line, as TOML.
+pub fn value(of: toml.Value) -> str {
+    match of {
+        .Str(text) => string(text)
+        .Int(n) => "$n"
+        .Float(x) => "$x"
+        .Bool(yes) => "$yes"
+        .DateTime { raw, .. } => raw.clone()
+        .Array(items) => "[${weathrz.util.join(items.map { item => value(item) }, ", ")}]"
+        .Table(entries) => {
+            if entries.is_empty() { return "{}" }
+            let parts: Vec<str> = []
+            for entry in sorted(entries.clone()) { parts.push("${key(entry.key)} = ${value(entry.value)}") }
+            "{ ${weathrz.util.join(parts, ", ")} }"
+        }
+    }
+}
+
+/// Where the file stops making sense, with the line itself and a mark under the place.
+pub fn mistake(source: str, e: toml.Error) -> str {
+    let lines = source.split("\n")
+    let line = lines.get_cloned(weathrz.util.less64(e.line, 1)) ?? ""
+    let gutter = " ".repeat("${e.line}".len() + 1)
+    let mark = " ".repeat(e.col)
+    "TOML parse error at line ${e.line}, column ${e.col}\n$gutter|\n${e.line} | $line\n$gutter|$mark^\n${e.msg}\n"
+}

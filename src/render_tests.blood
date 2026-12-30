@@ -1,0 +1,141 @@
+namespace weathrz.render
+
+const INJECTION: str = "\u{1b}]2;INJECTED\u{7}Jakarta\u{9b}31m\u{7f}\n\t"
+const TOP: Color = Color.Rgb { r: 10, g: 20, b: 60 }
+const LOW: Color = Color.Rgb { r: 30, g: 40, b: 80 }
+const MOON: Color = Color.Rgb { r: 200, g: 210, b: 240 }
+const RAIN: Color = Color.Rgb { r: 120, g: 160, b: 250 }
+
+priv fn row(r: Renderer, y: u16) -> str {
+    let out = ""
+    let (width, _) = r.size()
+    for x in 0..width { out.push_scalar(r.cell_at(x, y).0) }
+    out
+}
+
+priv fn no_controls(s: str) -> bool {
+    for c: u32 in s.chars() {
+        if c < 32 || (c >= 127 && c < 160) { return false }
+    }
+    true
+}
+
+test "a half-block sky draws two bands until something covers the cell" {
+    let r = Renderer.headless_truecolor(3, 2)
+    r.paint_backdrop_halves([TOP, .Reset], [LOW, .Reset])
+    assert r.background_at(0, 0) == LOW
+    assert r.fill_at(0, 0) == TOP
+    r.render_char(1, 0, '*', .White)
+    assert r.fill_at(1, 0) == .Reset // a star takes the whole cell
+    assert r.background_at(1, 0) == LOW
+    r.render_line(0, 0, " ", .White)
+    assert r.fill_at(0, 0) == TOP // a space leaves the sky as it was
+    r.tint(2, 0, .White, 0.5)
+    assert r.fill_at(2, 0) != TOP // a cloud tints both halves
+    assert r.fill_at(0, 1) == .Reset // below the sky
+    assert row(r, 0) == " * "
+}
+
+test "weather in front of a solid block keeps the block showing" {
+    let r = Renderer.headless_truecolor(4, 1)
+    r.render_char(0, 0, '█', MOON)
+    r.render_char(1, 0, '▙', MOON)
+    r.render_char_in_front(0, 0, '│', RAIN)
+    r.render_char_in_front(1, 0, '│', RAIN)
+    r.render_char_in_front(2, 0, '│', RAIN)
+    r.render_char(3, 0, '|', MOON)
+    r.render_char_in_front(3, 0, '│', RAIN)
+    assert row(r, 0) == "│▙│|" // a drop never replaces a stroke
+    assert r.cell_at(3, 0).1 == MOON
+    assert r.background_at(0, 0) == MOON // the streak sits on the moon
+    let ink = r.cell_at(0, 0).1
+    assert ink != RAIN && ink != MOON // dark ink, not the rain colour, on the moon
+    assert r.background_at(2, 0) == .Reset
+    r.render_char_over_disc(1, 0, '@', RAIN)
+    let there: u32 = '@'
+    assert r.cell_at(1, 0).0 == there // a rider crosses the moon's edge
+    assert r.background_at(1, 0) == MOON
+}
+
+test "clearing to the sky wipes what was behind but not the house" {
+    let r = Renderer.headless_truecolor(3, 1)
+    r.paint_backdrop_halves([TOP], [LOW])
+    r.render_char(0, 0, '✦', .White)
+    r.clear_to_sky(0, 0)
+    let blank: u32 = ' '
+    assert r.cell_at(0, 0).0 == blank
+    assert r.fill_at(0, 0) == TOP
+    assert r.background_at(0, 0) == LOW
+    r.mark_solid(1, 0)
+    r.clear_to_sky(1, 0)
+    assert r.background_at(1, 0) == .Reset // the house stays
+    assert r.sky_row(0) == .Some(LOW)
+}
+
+test "the painted sky survives drawing and tints toward named colours" {
+    let r = Renderer.headless_truecolor(10, 3)
+    let sky = Color.Rgb { r: 20, g: 40, b: 90 }
+    r.paint_backdrop([sky, sky, .Reset])
+    r.render_char(1, 0, '*', .White)
+    assert r.background_at(1, 0) == sky
+    r.tint(2, 0, .White, 0.5)
+    assert r.background_at(2, 0) == .Rgb { r: 138, g: 148, b: 173 }
+    r.mark_solid(3, 1)
+    r.tint(3, 1, .White, 0.5)
+    assert r.background_at(3, 1) == .Reset
+    assert r.background_at(4, 2) == .Reset
+    assert !Renderer.headless(10, 3).can_paint()
+}
+
+test "control characters are drawn as question marks" {
+    let bad: [u32; 7] = ['\u{1b}', '\u{7}', '\u{9b}', '\u{7f}', '\n', '\t', '\0']
+    for ch in bad { assert printable(ch) == '?' }
+    let good: [u32; 8] = ['a', 'é', '°', '·', '│', '▀', '\u{e30d}', ' ']
+    for ch in good { assert printable(ch) == ch }
+}
+
+test "a line never stores control characters" {
+    let r = Renderer.headless(40, 3)
+    r.render_line(0, 1, INJECTION, .White)
+    let line = row(r, 1)
+    assert no_controls(line)
+    assert line.starts_with("?]2;INJECTED?Jakarta?31m???")
+}
+
+test "centred text never stores control characters" {
+    let r = Renderer.headless(40, 3)
+    r.render_centered([INJECTION], 0, .White)
+    assert no_controls(row(r, 0))
+}
+
+test "a single character never stores a control character" {
+    let r = Renderer.headless(4, 1)
+    r.render_char(0, 0, '\u{1b}', .White)
+    assert row(r, 0) == "?   "
+}
+
+test "a frame writes only what changed" {
+    let r = Renderer.headless_truecolor(4, 2)
+    let out = std.bytes.Bytes.new()
+    r.flush(mut out)
+    assert out.is_empty()
+    r.render_char(1, 1, 'x', .Rgb { r: 1, g: 2, b: 3 })
+    r.render_char(2, 1, 'y', .Rgb { r: 1, g: 2, b: 3 })
+    r.flush(mut out)
+    assert out.to_str()? == "\u{1b}[?2026h\u{1b}[2;2H\u{1b}[38;2;1;2;3mxy\u{1b}[0m\u{1b}[?2026l"
+    let again = std.bytes.Bytes.new()
+    r.flush(mut again)
+    assert again.is_empty()
+}
+
+test "a resize starts from a wiped screen" {
+    let r = Renderer.headless(4, 2)
+    r.resize(4, 2)
+    let out = std.bytes.Bytes.new()
+    r.flush(mut out)
+    assert out.is_empty()
+    r.resize(2000, 3)
+    assert r.size() == (1000, 3)
+    r.flush(mut out)
+    assert out.to_str()? == "\u{1b}[2J"
+}

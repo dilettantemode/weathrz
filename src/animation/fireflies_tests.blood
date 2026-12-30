@@ -1,0 +1,6 @@
+namespace weathrz.animation
+
+test "the glow steps follow the brightness" {
+    let steps: [(u8, u64); 7] = [(255, 0), (201, 0), (200, 1), (129, 1), (128, 2), (65, 2), (64, 3)]
+    for (brightness, step) in steps { assert glow_step(brightness) == step }
+}

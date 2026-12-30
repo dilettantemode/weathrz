@@ -1,0 +1,77 @@
+namespace weathrz.animation
+
+const PUMPKIN_SHADES: [weathrz.render.Color; 3] =
+    [weathrz.render.Color.Ansi { n: 1 }, weathrz.render.Color.Ansi { n: 2 }, weathrz.render.Color.Ansi { n: 3 }]
+const TEST_DOOR: weathrz.scene.DoorAnchor = weathrz.scene.DoorAnchor { x: 39, width: 4, ground_y: 25 }
+
+priv fn pumpkins_by(p: Pumpkins, door_x: u16, is_day: bool) -> Vec<PumpkinCell> {
+    let door = weathrz.scene.DoorAnchor { x: door_x, ..TEST_DOOR }
+    pumpkin_cells(p, door, Size { width: 110, height: 32 }, is_day, PUMPKIN_SHADES)
+}
+
+test "pumpkins sit two columns either side of the path" {
+    let left: Vec<u16> = []
+    let right: Vec<u16> = []
+    for cell in pumpkins_by(Pumpkins.new(), 39, false) {
+        assert cell.y >= 24 && cell.y <= 26
+        if cell.x < 39 { left.push(cell.x) } else { right.push(cell.x) }
+    }
+    left.sort()
+    right.sort()
+    assert left[0] == 30
+    assert left[left.len() - 1] == 37
+    assert right[0] == 45
+    assert right[right.len() - 1] == 52
+}
+
+test "faces are solid so that no soil shows through" {
+    let middle = ""
+    for cell in pumpkins_by(Pumpkins.new(), 39, true) {
+        if cell.y == 25 && cell.x < 39 { middle.push_scalar(cell.ch) }
+    }
+    assert middle == "( ^  ^ )"
+}
+
+test "faces glow at night and stay plain by day" {
+    let pumpkins = Pumpkins.new()
+    for cell in pumpkins_by(pumpkins, 39, true) {
+        if pumpkin_part(cell.ch) == .Face { assert cell.color == .Ansi(1) }
+    }
+    let rng = weathrz.rng.Rng.from_seed(5)
+    let glowed = false
+    let dimmed = false
+    for _ in 0..300u64 {
+        flicker(mut pumpkins, mut rng)
+        for cell in pumpkins_by(pumpkins, 39, false) {
+            match pumpkin_part(cell.ch) {
+                .Face => if cell.color == .Ansi(2) { glowed = true } else if cell.color == .Ansi(1) { dimmed = true }
+                .Stem => assert cell.color == .Ansi(3)
+                .Body => assert cell.color == .Ansi(1)
+            }
+        }
+    }
+    assert glowed
+    assert dimmed
+}
+
+test "a pumpkin past the edge of the pane is left out" {
+    let near_left = pumpkins_by(Pumpkins.new(), 5, false)
+    assert !near_left.is_empty()
+    for cell in near_left { assert cell.x >= 11 }
+    let near_right = pumpkins_by(Pumpkins.new(), 100, false)
+    assert !near_right.is_empty()
+    for cell in near_right { assert cell.x <= 98 }
+}
+
+test "pumpkins are out all Halloween in any weather" {
+    let pumpkins = Pumpkins.new()
+    for (condition, _) in weathrz.weather.CONDITIONS {
+        for is_day in [true, false] { assert pumpkins.is_active(halloween_stage(condition, is_day).context()) }
+    }
+    let stage = halloween_stage(.Clear, false)
+    stage.door = .None
+    assert !pumpkins.is_active(stage.context())
+    stage.door = .Some(TEST_DOOR)
+    stage.events = weathrz.events.ActiveEvents.none()
+    assert !pumpkins.is_active(stage.context())
+}

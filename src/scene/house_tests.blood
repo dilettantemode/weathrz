@@ -1,0 +1,69 @@
+namespace weathrz.scene
+
+priv fn plain_colors() -> weathrz.theme.ElementColors {
+    weathrz.theme.ElementColors.from_lookup { _ => Vec.filled(6, weathrz.render.Color.White) }
+}
+
+priv fn plain_garden() -> Garden {
+    Garden { main: .Round, second: .Fruit, sway: 0, ornaments: .None, yard: Yard {} }
+}
+
+test "the house hides the painted sky but the veranda lets it through" {
+    let r = weathrz.render.Renderer.headless_truecolor(70, 12)
+    let sky = weathrz.render.Color.Rgb { r: 20, g: 40, b: 90 }
+    r.paint_backdrop(Vec.filled(12, sky))
+    let colors = plain_colors()
+    House.new().render(mut r, 0, 0, SceneContext { colors, garden: plain_garden(), glow_windows: true })
+    let night_wall = weathrz.render.Color.Rgb { r: 19, g: 30, b: 58 }
+    assert wall_under(.Some(sky)) == .Some(night_wall)
+    // Inside the wall, left of the house, above the veranda, a veranda post, between chimney and peak.
+    assert r.background_at(10, 6) == night_wall
+    assert r.background_at(2, 6) == sky
+    assert r.background_at(40, 5) == sky
+    assert r.background_at(31, 8) == night_wall
+    assert r.background_at(13, 0) == sky
+    let window = weathrz.assets.SCENE_HOUSE.lines()[5].find("[")?
+    assert r.background_at(window.to_u16(), 5) == .Rgb { r: 64, g: 48, b: 24 }
+}
+
+test "the roof line runs from the eave ends up to the chimney" {
+    let roof = house_roof_rows()
+    assert roof.len() == HOUSE_WIDTH.to_u64()
+    assert roof[0] == .None
+    assert roof[3] == .Some(EAVE_ROW)
+    assert roof[12] == .Some(0)
+    // Over the veranda the rain reaches the yard.
+    assert roof[40] == .None
+}
+
+test "the eave row is the line of tildes" {
+    let eave = weathrz.assets.SCENE_HOUSE.lines()[EAVE_ROW.to_u64()].trim()
+    assert eave.len() > 0
+    for ch: u32 in eave.chars() { assert ch == '~' }
+}
+
+test "lights hang on the eave and the veranda" {
+    let rows = art_rows(weathrz.assets.SCENE_HOUSE)
+    let spots = house_light_spots(0, 0)
+    let eave: u64 = 0
+    let veranda: u64 = 0
+    for spot in spots {
+        if spot.y == 4 { eave += 1 }
+        if spot.y == 7 { veranda += 1 }
+        let ch = rows[spot.y.to_u64()][spot.x.to_u64()]
+        assert ch == '~' || ch == '.'
+    }
+    assert eave + veranda == spots.len()
+    assert eave == 15
+    assert veranda >= 15
+    assert house_light_spots(10, 5)[0] == Point { x: spots[0].x + 10, y: spots[0].y + 5 }
+}
+
+test "the door constants match the art" {
+    let rows = weathrz.assets.SCENE_HOUSE.lines()
+    let left = DOOR_X_OFFSET.to_u64()
+    let right = left + DOOR_WIDTH.to_u64() - 1
+    assert weathrz.util.char_at(rows[7], left) == .Some('|')
+    assert weathrz.util.char_at(rows[7], right) == .Some('|')
+    assert rows[9][left + 1..left + 4] == "==="
+}

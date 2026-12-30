@@ -1,0 +1,183 @@
+namespace weathrz.animation
+
+priv fn ascii_moon(elongation_deg: f64, limb_deg: f64) -> Vec<MoonCell> {
+    drawn_moon(Disc { elongation_deg, limb_deg }, moon_art())
+}
+
+priv fn moon_blocks(elongation_deg: f64, limb_deg: f64, fine: bool) -> Vec<MoonCell> {
+    block_moon(Disc { elongation_deg, limb_deg }, fine)
+}
+
+/// The cells as rows of text, without the blanks at the end of each.
+priv fn moon_rows(cells: [MoonCell]) -> Vec<str> {
+    let grid: Vec<Vec<u32>> = []
+    for cell in cells {
+        let (x, y) = (cell.dx.to_u64(), cell.dy.to_u64())
+        while grid.len() <= y { grid.push([]) }
+        while grid[y].len() <= x { grid[y].push(' ') }
+        grid[y][x] = cell.ch
+    }
+    grid.map { row => weathrz.util.text(row).trim_end() }
+}
+
+priv fn moon_marks(cells: [MoonCell]) -> u64 {
+    let n: u64 = 0
+    for cell in cells { if cell.ch != ' ' { n += 1 } }
+    n
+}
+
+/// How many marks there are left and right of the middle.
+priv fn moon_sides(cells: [MoonCell]) -> (u64, u64) {
+    let left: u64 = 0
+    let right: u64 = 0
+    for cell in cells {
+        if cell.ch == ' ' { continue }
+        if cell.dx < 9 { left += 1 } else { right += 1 }
+    }
+    (left, right)
+}
+
+priv fn has_mark(cells: [MoonCell], ch: u32) -> bool {
+    for cell in cells { if cell.ch == ch { return true } }
+    false
+}
+
+priv fn lowest_moon_row(cells: [MoonCell]) -> u16 {
+    let row: u16 = 0
+    for cell in cells { row = std.num.max(row, cell.dy) }
+    row
+}
+
+test "the moon's measurements are those of its drawing" {
+    let left = std.u64.MAX
+    let right: u64 = 0
+    let art = moon_art()
+    for row in art {
+        for x in 0..row.len() {
+            if row[x] == ' ' { continue }
+            left = std.num.min(left, x)
+            right = std.num.max(right, x)
+        }
+    }
+    assert art.len() == MOON_ROWS.to_u64()
+    assert right + 1 == MOON_WIDTH.to_u64()
+    assert (left + right).to_f64() / 2.0 == MOON_CENTRE_X
+    assert (right - left).to_f64() / 2.0 + 0.5 == MOON_RADIUS_X
+    assert (art.len() - 1).to_f64() / 2.0 == MOON_CENTRE_Y
+    assert (art.len() - 1).to_f64() / 2.0 + 0.5 == MOON_RADIUS_Y
+}
+
+test "the full moon is the whole drawing" {
+    let expected = weathrz.assets.MOON_FULL.lines().map { row => row.trim_end().replace("~", " ") }
+    assert moon_rows(ascii_moon(180.0, 0.0)) == expected
+    assert moon_marks(ascii_moon(0.0, 0.0)) == 0
+}
+
+test "the lit part grows to full and shrinks again" {
+    let counts = Vec.from_fn(9) { step => moon_marks(ascii_moon(step.to_f64() * 45.0, 270.0)) }
+    for i in 0..4u64 {
+        assert counts[i] <= counts[i + 1]
+        assert counts[i + 4] >= counts[i + 5]
+    }
+    assert counts[1] > 0
+}
+
+test "a textbook crescent is lit on the right and its mirror on the left" {
+    let waxing = ascii_moon(60.0, 270.0)
+    let waning = ascii_moon(60.0, 90.0)
+    let (dark, bright) = moon_sides(waxing)
+    assert bright > 2 * dark
+    let (lit, unlit) = moon_sides(waning)
+    assert lit > 2 * unlit
+    assert has_mark(waxing, ')') && has_mark(waning, '(')
+}
+
+test "near the equator the crescent lies on its back" {
+    let boat = ascii_moon(50.0, 200.0)
+    let marks: Vec<u64> = moon_rows(boat).map { row => row.replace(" ", "").len() }
+    assert marks[marks.len() - 1] > marks[0]
+    assert has_mark(boat, '_') || has_mark(boat, '-')
+}
+
+test "a tilted terminator is one mark per row, not hatching" {
+    for limb in [30.0f64, 120.0, 210.0, 300.0] {
+        for row in moon_rows(ascii_moon(140.0, limb)) {
+            assert !row.contains("\\\\") && !row.contains("//")
+        }
+    }
+}
+
+test "the half moon keeps a soft edge" {
+    let half = ascii_moon(90.0, 270.0)
+    assert has_mark(half, ':')
+    assert !has_mark(half, '|')
+}
+
+test "sextants cover all sixty four patterns" {
+    let known: [(u32, u32); 8] = [
+        (0, ' '), (1, 0x1fb00), (20, 0x1fb13), (21, '▌'), (22, 0x1fb14), (42, '▐'), (62, 0x1fb3b), (63, '█'),
+    ]
+    for (bits, block) in known { assert sextant(bits) == block }
+    let all: Set<u32> = Set.new()
+    for bits in 0..64u32 { let _ = all.insert(sextant(bits)) }
+    assert all.len() == 64
+}
+
+test "the fine moon is lit on the same side and rounder" {
+    for cell in moon_blocks(60.0, 270.0, true) { assert cell.ch == ' ' || cell.dx >= 8 }
+    let fine = moon_blocks(180.0, 0.0, true)
+    assert lowest_moon_row(fine) == lowest_moon_row(moon_blocks(180.0, 0.0, false))
+    let sextants: u64 = 0
+    let partial: u64 = 0
+    for cell in fine {
+        if cell.ch >= 0x1fb00 && cell.ch <= 0x1fb3b { sextants += 1 }
+        if cell.ch != ' ' && cell.ch != '█' { partial += 1 }
+    }
+    assert sextants > 0
+    assert partial > 0
+}
+
+test "blocks fill the disc and follow the same light" {
+    let whole: u64 = 0
+    for cell in moon_blocks(180.0, 0.0, false) { if cell.ch == '█' { whole += 1 } }
+    assert whole > 20
+    let crescent = moon_blocks(60.0, 270.0, false)
+    for cell in crescent { assert cell.ch == ' ' || cell.dx >= 8 }
+    // The dark side hides the stars.
+    assert has_mark(crescent, ' ')
+}
+
+priv fn moon_sky(altitude_deg: f64, progress: f64) -> weathrz.astro.MoonSky {
+    weathrz.astro.MoonSky {
+        altitude_deg, azimuth_deg: 180.0, limb_deg: 200.0, elongation_deg: 120.0, progress: .Some(progress), peak_deg: 80.0,
+    }
+}
+
+priv fn spot_of(sky: weathrz.astro.MoonSky) -> Option<MoonSpot> {
+    moon_spot(.Some(sky), 0.3, true, Size { width: 110, height: 32 }, 25)
+}
+
+test "the moon shows only above the horizon and follows its path" {
+    assert spot_of(moon_sky(-3.0, 0.5)) is .None
+    let .Some(rising) = spot_of(moon_sky(5.0, 0.05)) else { fail NotFound {} }
+    let .Some(high) = spot_of(moon_sky(78.0, 0.5)) else { fail NotFound {} }
+    let .Some(setting) = spot_of(moon_sky(5.0, 0.95)) else { fail NotFound {} }
+    assert rising.x < high.x && high.x < setting.x
+    assert high.y < rising.y
+    assert high.disc.limb_deg == 200.0
+    // A moon north of you faces the screen's sunset.
+    let north = weathrz.astro.MoonSky { azimuth_deg: 295.0, limb_deg: 132.0, ..moon_sky(60.0, 0.6) }
+    let .Some(mirrored) = spot_of(north) else { fail NotFound {} }
+    assert mirrored.disc.limb_deg == 228.0
+    assert spot_of(weathrz.astro.MoonSky { elongation_deg: 5.0, ..moon_sky(40.0, 0.5) }) is .None
+}
+
+test "without a sky the moon keeps its old place and textbook side" {
+    let size = Size { width: 110, height: 32 }
+    let .Some(north) = moon_spot(.None, 0.25, false, size, 25) else { fail NotFound {} }
+    assert (north.x, north.y) == moon_anchor(110, 32)
+    assert north.disc.limb_deg == 270.0
+    let .Some(south) = moon_spot(.None, 0.25, true, size, 25) else { fail NotFound {} }
+    assert south.disc.limb_deg == 90.0
+    assert moon_spot(.None, 0.0, false, size, 25) is .None
+}

@@ -1,0 +1,95 @@
+/// Autumn leaves that swing down across the pane.
+namespace weathrz.animation
+
+const LEAF_WAIT_FRAMES: u32 = 15
+const LEAF_CHANCE: f32 = 0.7
+const LEAF_MARGIN: f32 = 10.0
+const LEAF_SHAPES: [u32; 5] = ['*', '+', ',', '.', '~']
+
+@derive(Copy)
+struct Leaf {
+    x: f32
+    y: f32
+    fall_speed: f32
+    sway_speed: f32
+    sway_phase: f32
+    sway_width: f32
+    turn: u8 = 0
+    color: u64
+    character: u32
+}
+
+pub struct FallingLeaves {
+    priv leaves: Vec<Leaf>
+    priv since_spawn: u32
+}
+
+pub fn FallingLeaves.new(width: u16, height: u16, mut rng: weathrz.rng.Rng) -> FallingLeaves {
+    let leaves: Vec<Leaf> = []
+    for _ in 0..std.num.max(5, width / 10) { leaves.push(new_leaf(Size { width, height }, false, mut rng)) }
+    FallingLeaves { leaves, since_spawn: 0 }
+}
+
+priv fn new_leaf(size: Size, at_top: bool, mut rng: weathrz.rng.Rng) -> Leaf {
+    let x = rng.unit() * size.width.to_f32()
+    let y = if at_top { -(rng.unit() * 5.0) } else { rng.unit() * size.height.to_f32() }
+    let fall_speed = 0.15 + rng.unit() * 0.2
+    let sway_speed = 0.05 + rng.unit() * 0.1
+    let sway_phase = rng.unit() * std.f32.PI * 2.0
+    let sway_width = 0.5 + rng.unit() * 1.5
+    let color = (rng.next_u32() % 6).to_u64()
+    let character = LEAF_SHAPES[(rng.next_u32() % 5).to_u64()]
+    Leaf { x, y, fall_speed, sway_speed, sway_phase, sway_width, color, character }
+}
+
+/// A turning leaf shows another side for a moment.
+priv fn leaf_shape(leaf: Leaf) -> u32 {
+    match (leaf.turn % 4, leaf.character) {
+        (1, '*') => '+'
+        (2, '+') => '*'
+        _ => leaf.character
+    }
+}
+
+pub impl System for FallingLeaves {
+    fn id(s: Self) -> str { "leaves" }
+
+    fn layer(s: Self) -> RenderLayer { .Foreground }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool {
+        let sky = ctx.conditions
+        ctx.show_leaves && !sky.is_raining && !sky.is_thunderstorm && !sky.is_snowing
+    }
+
+    fn on_resize(mut s: Self, size: Size) {
+        let right = size.width.to_f32() + LEAF_MARGIN
+        let bottom = size.height.to_f32()
+        s.leaves.retain { l => l.y < bottom && l.x > -LEAF_MARGIN && l.x < right }
+    }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {
+        for leaf in mut s.leaves {
+            leaf.y += leaf.fall_speed
+            leaf.sway_phase += leaf.sway_speed
+            if leaf.sway_phase > std.f32.TAU { leaf.sway_phase -= std.f32.TAU }
+            leaf.x += weathrz.libm.sin(leaf.sway_phase) * leaf.sway_width * 0.1
+            leaf.turn = (weathrz.libm.sin(leaf.sway_phase * 2.0) * 4.0).to_u8()
+        }
+        let bottom = ctx.size.height.to_f32()
+        s.leaves.retain { l => l.y <= bottom }
+
+        s.since_spawn += 1
+        if s.since_spawn >= LEAF_WAIT_FRAMES {
+            s.since_spawn = 0
+            if rng.unit() < LEAF_CHANCE { s.leaves.push(new_leaf(ctx.size, true, mut rng)) }
+        }
+        s.leaves.truncate(std.num.max(10, ctx.size.width / 8).to_u64())
+    }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        for leaf in s.leaves {
+            let .Some((x, y)) = cell_under(leaf.x, leaf.y) else { continue }
+            r.render_char(x, y, leaf_shape(leaf), ctx.colors.leaves[leaf.color])
+        }
+    }
+}

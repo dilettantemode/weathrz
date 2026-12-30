@@ -1,0 +1,336 @@
+/// Version 1.1.1's recorded tables of words and colours, written again by this version.
+/// `TABLE=hud blood run weathrz.golden.looks.main` prints one for a diff.
+namespace weathrz.golden.looks
+
+const READINGS: u64 = 90
+const SIZES: [(u16, u16); 3] = [(24, 17), (64, 50), (12, 5)]
+const ELEVATIONS: [f64; 10] = [-30.0, -18.0, -12.0, -6.5, -3.0, 0.0, 4.0, 12.0, 45.0, 88.0]
+const AMOUNTS: [f64; 11] = [-40.0, -0.05, -0.04, 0.0, 0.05, 0.15, 0.25, 9.95, 21.35, 37.777, 100.0]
+
+pub const TABLES: [str; 8] =
+    ["hud", "details", "small", "themes", "theme_listing", "colors", "sky_rows", "glyphs"]
+
+/// The table of this name, one record a line.
+pub fn table(name: str) -> str {
+    match name {
+        "hud" => hud()
+        "details" => details()
+        "small" => words()
+        "themes" => themes()
+        "theme_listing" => provide { std.sys.MemFs } {
+            weathrz.theme.format_listing(weathrz.theme.list_themes(.None), .None)
+        }
+        "colors" => colors()
+        "sky_rows" => sky_rows()
+        "glyphs" => glyphs()
+        _ => ""
+    }
+}
+
+priv fn aqi(n: u64) -> Option<u16> {
+    let all: [Option<u16>; 4] = [.None, .Some(42), .Some(158), .Some(301)]
+    all[n % 4]
+}
+
+priv fn role_name(role: weathrz.hud.HudRole) -> str {
+    match role {
+        .Greeting => "Greeting"
+        .Plain => "Plain"
+        .Offline => "Offline"
+        .Condition => "Condition"
+        .Temp => "Temp"
+        .Wind => "Wind"
+        .Precip => "Precip"
+        .Humidity => "Humidity"
+        .Aqi(band) => "Aqi(${bare("$band")})"
+        .Outlook => "Outlook"
+        .Uv(tier) => "Uv($tier)"
+        .Location => "Location"
+        .Hint => "Hint"
+        .Separator => "Separator"
+    }
+}
+
+priv fn bar_text(bar: Vec<weathrz.hud.HudSegment>) -> str {
+    weathrz.util.join(bar.map { part => "${role_name(part.role)}~${part.text}" }, "^")
+}
+
+/// Each reading's bar in full, then for widths from 260 down to 20 where it changes.
+priv fn hud() -> str {
+    let out = ""
+    for n in 0..READINGS {
+        out.push("##\n")
+        for (mode, name) in [(weathrz.config.IconMode.Ascii, "Ascii"), (weathrz.config.IconMode.Nerd, "Nerd")] {
+            let bar = weathrz.hud.greeting_segments(weathrz.golden.line.greeting(n), mode)
+            bar.append_move(weathrz.hud.weather_segments(
+                weathrz.golden.line.reading(n), weathrz.golden.line.units(n), n % 5 == 2,
+                weathrz.golden.line.place(n), aqi(n), mode,
+            ))
+            out.push("$name\tall\t${bar_text(bar)}\n")
+            let last = ""
+            for step in 0..241u16 {
+                let width = 260 - step
+                let fitted = bar_text(weathrz.hud.fit(bar, width, mode))
+                if fitted == last { continue }
+                out.push("$name\t$width\t$fitted\n")
+                last = fitted
+            }
+        }
+    }
+    out
+}
+
+priv fn details() -> str {
+    let out = ""
+    let start = weathrz.time.Civil.of(2026, 10, 23, 14, 20)
+    for n in 0..READINGS {
+        let weather = weathrz.golden.line.reading(n)
+        let now = start.plus(n.to_i64() * 7 * weathrz.time.MINUTE)
+        let sun: Option<weathrz.astro.SunSky> =
+            if n % 4 == 0 { .None } else { .Some(weathrz.astro.sun_sky(-6.2, 106.8, now.to_utc(7 * 3600))) }
+        let sun_times: Option<weathrz.details.SunTimes> = if weather.sun.rise is .None {
+            .None
+        } else {
+            weathrz.details.provider_or_computed(weather, -6.2, 106.8, now, now.to_utc(7 * 3600))
+        }
+        out.push("##\n")
+        let card = weathrz.details.rows(weathrz.details.Facts {
+            weather, units: weathrz.golden.line.units(n), aqi: aqi(n), sun, sun_times,
+            moon_phase: weather.moon_phase, now,
+        })
+        for row in card { out.push("${row.0}\t${row.1}\n") }
+    }
+    out
+}
+
+/// A variant's name without its type.
+priv fn bare(name: str) -> str {
+    let at = name.find(".") catch { _ => return name.clone() }
+    name[at + 1..].clone()
+}
+
+/// A number that always shows a decimal, as the record writes it.
+priv fn real(x: f64) -> str {
+    let text = weathrz.util.plain(x)
+    if text.contains(".") { text } else { "$text.0" }
+}
+
+/// Hex digits, padded with zeros to at least `width`.
+pub fn hex(n: u32, width: u64) -> str {
+    let digits: Vec<u32> = []
+    let rest = n
+    while rest > 0 || digits.len() < width {
+        digits.push(std.enc.hex_digit_lower((rest % 16).to_u64()).to_u32())
+        rest /= 16
+    }
+    digits.reverse()
+    weathrz.util.text(digits)
+}
+
+priv fn hex_rgb(c: weathrz.render.Rgb) -> str { "${hex(c.r.to_u32(), 2)}${hex(c.g.to_u32(), 2)}${hex(c.b.to_u32(), 2)}" }
+
+priv fn point(text: str) -> str { hex(weathrz.util.char_at(text, 0) ?? 0, 1) }
+
+/// Every word and number that stands on its own. The last digits of a cosine depend on the maths
+/// library, so the moon's lit part is written to twelve decimals.
+priv fn words() -> str {
+    let out = ""
+    for i in 0..200u64 {
+        let phase = i.to_f64() / 200.0
+        out.push("moon\t${real(phase)}\t${weathrz.details.moon_name(phase)}")
+        out.push("\t${weathrz.util.fixed(weathrz.details.moon_lit(phase), 12)}\n")
+    }
+    for step in -8..81i64 {
+        let degrees = step.to_f64() * 7.5
+        out.push("compass\t${real(degrees)}\t${weathrz.details.compass(degrees)}\n")
+    }
+    for step in 0..29u64 {
+        let uv = step.to_f64() * 0.5
+        let tier = match weathrz.hud.uv_tier(uv) { .Some(tier) => "$tier", .None => "-" }
+        out.push("uv\t${real(uv)}\t${weathrz.details.uv_band(uv)}\t$tier\n")
+    }
+    for index in [0u16, 50, 51, 100, 101, 150, 151, 200, 201, 300, 301, 500, 65535] {
+        let band = weathrz.weather.AqiBand.from_aqi(index)
+        out.push("aqi\t$index\t${band.label()}\t${point(weathrz.hud.aqi_face(band))}\n")
+    }
+    for (condition, name) in weathrz.weather.CONDITIONS {
+        let kinds = "${bare("${condition.rain_intensity()}")}\t${bare("${condition.snow_intensity()}")}\t${bare("${condition.fog_intensity()}")}"
+        let day = point(weathrz.hud.condition_icon(condition, true))
+        let night = point(weathrz.hud.condition_icon(condition, false))
+        out.push("condition\t$name\t${weathrz.text.condition(condition)}\t$kinds\t$day\t$night\n")
+    }
+    for amount in AMOUNTS { push_units(mut out, amount) }
+    let info: [(str, str); 3] = [
+        ("Location", "Jakarta"),
+        ("From", "config"),
+        ("Config", "/home/someone/.config/weathrz/config.toml, quite a long path that has to be cut somewhere"),
+    ]
+    for (width, height) in [(40u16, 12u16), (60, 18), (80, 24), (200, 60)] {
+        let card = weathrz.help.framed("weathrz", weathrz.help.rows(info), width, height)
+        for i in 0..card.len() { out.push("help\t${width}x$height\t$i\t${card[i]}\n") }
+    }
+    out
+}
+
+priv fn push_units(mut out: str, amount: f64) {
+    for unit in [weathrz.weather.TemperatureUnit.Celsius, .Fahrenheit] {
+        let (value, name) = weathrz.weather.format_temperature(amount, unit)
+        push_unit(mut out, "temperature\t${real(amount)}\t${bare("$unit")}", value, name)
+    }
+    for unit in [weathrz.weather.WindSpeedUnit.Kmh, .Ms, .Mph, .Kn] {
+        let (value, name) = weathrz.weather.format_wind_speed(amount, unit)
+        push_unit(mut out, "wind\t${real(amount)}\t${bare("$unit")}", value, name)
+    }
+    for unit in [weathrz.weather.PrecipitationUnit.Mm, .Inch] {
+        let (value, name) = weathrz.weather.format_precipitation(amount, unit)
+        push_unit(mut out, "precipitation\t${real(amount)}\t${bare("$unit")}", value, name)
+    }
+}
+
+priv fn push_unit(mut out: str, what: str, value: f64, name: str) {
+    out.push("$what\t${real(value)}\t${weathrz.util.fixed(value, 1)}$name\n")
+}
+
+priv fn color(of: weathrz.render.Color) -> str {
+    match of {
+        .Reset => "-"
+        .Rgb { r, g, b } => hex_rgb(weathrz.render.Rgb { r, g, b })
+        .Ansi(n) => "a$n"
+        named => bare("$named")
+    }
+}
+
+priv fn color_row(colors: [weathrz.render.Color]) -> str {
+    let names: Vec<str> = []
+    for shade in colors { names.push(color(shade)) }
+    weathrz.util.join(names, " ")
+}
+
+/// Every element's colours, in the order of the record.
+priv fn shades(c: weathrz.theme.ElementColors) -> Vec<(str, str)> {
+    [
+        ("roof", color(c.roof)),
+        ("wood", color(c.wood)),
+        ("door", color(c.door)),
+        ("window", color(c.window)),
+        ("trim", color(c.trim)),
+        ("path", color(c.path)),
+        ("grass", color(c.grass)),
+        ("grass_alt", color(c.grass_alt)),
+        ("soil", color(c.soil)),
+        ("flowers", color_row(c.flowers)),
+        ("tree", color(c.tree)),
+        ("fence", color(c.fence)),
+        ("mailbox", color(c.mailbox)),
+        ("sun", color(c.sun)),
+        ("moon", color(c.moon)),
+        ("shooting_star", color(c.shooting_star)),
+        ("birds", color(c.birds)),
+        ("stars", color_row(c.stars)),
+        ("clouds", color_row(c.clouds)),
+        ("rain_near", color_row(c.rain_near)),
+        ("rain_far", color(c.rain_far)),
+        ("rain_splash", color(c.rain_splash)),
+        ("snow", color_row(c.snow)),
+        ("fog", color_row(c.fog)),
+        ("lightning", color_row(c.lightning)),
+        ("fireflies", color_row(c.fireflies)),
+        ("airplane", color_row(c.airplane)),
+        ("smoke", color_row(c.smoke)),
+        ("leaves", color_row(c.leaves)),
+        ("pumpkin", color_row(c.pumpkin)),
+        ("bats", color(c.bats)),
+        ("hud_greeting", color(c.hud_greeting)),
+        ("witch", color_row(c.witch)),
+        ("hud_humidity", color(c.hud_humidity)),
+        ("aqi", color_row(c.aqi)),
+        ("hud", color(c.hud)),
+        ("hud_condition", color(c.hud_condition)),
+        ("hud_temp", color(c.hud_temp)),
+        ("hud_wind", color(c.hud_wind)),
+        ("hud_precip", color(c.hud_precip)),
+        ("hud_location", color(c.hud_location)),
+        ("hud_offline", color(c.hud_offline)),
+        ("attribution", color(c.attribution)),
+        ("palette", color_row(c.palette)),
+    ]
+}
+
+priv fn themes() -> str {
+    let out = ""
+    let listed = provide { std.sys.MemFs } { weathrz.theme.list_themes(.None) }
+    for theme in listed {
+        let colors = weathrz.theme.builtin(theme.id)
+        for (half, is_day) in [("day", true), ("night", false)] {
+            for (element, row) in shades(colors.for_time(is_day)) {
+                out.push("${theme.id}\t$half\t$element\t$row\n")
+            }
+        }
+    }
+    out
+}
+
+priv fn colors() -> str {
+    let out = ""
+    for i in 0..18u8 {
+        for j in 0..18u8 {
+            for k in 0..18u8 {
+                let shade = weathrz.render.Rgb { r: i * 15, g: j * 15, b: k * 15 }
+                out.push("${hex_rgb(shade)}\t${weathrz.render.nearest_256(shade)}")
+                out.push("\t${color(weathrz.render.nearest_basic(shade))}\n")
+            }
+        }
+    }
+    for n in 0..256u64 {
+        let shown = match weathrz.render.rgb(.Ansi(n.to_u8())) {
+            .Some(shade) => hex_rgb(shade)
+            .None => "-"
+        }
+        out.push("a$n\t$shown\n")
+    }
+    out
+}
+
+priv fn push_sky(mut out: str, name: str, condition: weathrz.weather.WeatherCondition, sun: Option<f64>, is_day: bool, size: (u16, u16)) {
+    let elevation = match sun { .Some(degrees) => real(degrees), .None => "-" }
+    let rows = color_row(weathrz.scene.sky_rows(size.0, size.1, sun, is_day, condition))
+    out.push("$name\t$elevation\t${size.0}\t${size.1}\t${if is_day { 1u8 } else { 0 }}\t$rows\n")
+}
+
+priv fn sky_rows() -> str {
+    let out = ""
+    for (condition, name) in weathrz.weather.CONDITIONS {
+        for size in SIZES {
+            push_sky(mut out, name, condition, .None, true, size)
+            push_sky(mut out, name, condition, .None, false, size)
+        }
+        for degrees in ELEVATIONS {
+            for size in SIZES { push_sky(mut out, name, condition, .Some(degrees), true, size) }
+        }
+    }
+    out
+}
+
+/// Only the characters that change.
+priv fn glyphs() -> str {
+    let out = ""
+    let drawn: Vec<u32> = []
+    for ch in 32..127u32 { drawn.push(ch) }
+    for ch in 0x2500..0x2600u32 { drawn.push(ch) }
+    for ch in [0x2022u32, 0x2726, 0xb7, 0x1fb00, 0x2800] { drawn.push(ch) }
+    for set in [weathrz.glyphs.Glyphs.Ascii, .Unicode, .Fine] {
+        for element in [weathrz.glyphs.Element.Rain, .Snow, .Star, .Fog, .Cloth] {
+            for ch in drawn {
+                let to = weathrz.glyphs.swap(set, element, ch)
+                if to != ch { out.push("${bare("$set")}\t${bare("$element")}\t${hex(ch, 1)}\t${hex(to, 1)}\n") }
+            }
+        }
+    }
+    out
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        std.sys.Stdio.write_out(std.bytes.of_str(table(std.sys.Env.var("TABLE") ?? "hud")))?
+    }
+}

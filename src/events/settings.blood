@@ -1,0 +1,126 @@
+/// Which holidays the user keeps, and where.
+namespace weathrz.events
+
+/// Two places this close, in degrees, are the same one.
+const SAME_PLACE: f64 = 0.000_001
+
+/// A country, by its code: worked out from the place, chosen, or none.
+@derive(Eq)
+pub enum CountrySetting { Auto, Fixed { code: str }, Nowhere }
+
+/// A place found by name, which brings its own country.
+@derive(Eq)
+pub struct NamedPlace { pub latitude: f64, pub longitude: f64, pub country: Option<str> }
+
+/// The user's choices, and every holiday they choose from.
+pub struct EventSettings {
+    pub enabled: bool = true
+    pub disabled: Vec<str> = []
+    pub country_setting: CountrySetting = CountrySetting.Auto
+    pub country: Option<str> = Option<str>.None
+    /// The user's own days, then the bundled ones with the user's moves applied. Built once.
+    pub catalogue: Vec<EventDef>
+    /// How many at the front of the catalogue are the user's own.
+    pub own_days: u64 = 0
+    pub place: Option<Place> = Option<Place>.None
+    pub named: Option<NamedPlace> = Option<NamedPlace>.None
+    /// For the hour of sunset at `place`.
+    pub zone: weathrz.clock.Zone = weathrz.clock.Zone { changes: [weathrz.clock.ZoneChange { at: 0, offset_secs: 0 }] }
+}
+
+/// Every bundled holiday.
+pub fn EventSettings.new() -> EventSettings { EventSettings { catalogue: bundled_days() } }
+
+/// The bundled holidays, for someone in the country with this code.
+pub fn EventSettings.in_country(code: str) -> EventSettings {
+    EventSettings {
+        country_setting: .Fixed(code.clone()),
+        country: .Some(code.clone()),
+        ..EventSettings.new()
+    }
+}
+
+/// Every bundled holiday, with the user's own days and moves.
+pub fn EventSettings.with_user(user: UserEvents) -> EventSettings {
+    let catalogue = user.days.clone()
+    for def in bundled_days() { catalogue.push(user.latest(def)) }
+    EventSettings { catalogue, own_days: user.days.len() }
+}
+
+/// The settings a config and the user's own file ask for, and what to warn about.
+pub fn EventSettings.from_config(config: weathrz.config.EventsConfig, user: UserEvents = UserEvents {}) -> (EventSettings, Vec<str>) {
+    let settings = EventSettings.with_user(user)
+    let warnings = config.warnings.clone()
+    settings.enabled = config.enabled
+    for wanted in config.disable {
+        let name = wanted.trim()
+        let found = settings.named_like(name)
+        if found.is_empty() {
+            warnings.push("events.disable: unknown event '$name' ignored (weathrz --list-events shows the ids)")
+        }
+        for i in found { settings.disable(settings.catalogue[i].id.clone()) }
+    }
+    if !config.observances {
+        for i in 0..settings.catalogue.len() {
+            if settings.catalogue[i].observance { settings.disable(settings.catalogue[i].id.clone()) }
+        }
+    }
+    match parse_country(config.country) {
+        .Ok(setting) => settings.country_setting = setting.clone()
+        .Err(warning) => warnings.push("events.$warning")
+    }
+    (settings, warnings)
+}
+
+priv fn EventSettings.disable(mut s: EventSettings, move id: str) {
+    if !s.disabled.contains(id) { s.disabled.push(move id) }
+}
+
+/// Where in the catalogue the holiday with this id is, or else every one with this name.
+priv fn EventSettings.named_like(s: EventSettings, name: str) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for i in 0..s.catalogue.len() {
+        if s.catalogue[i].id == name { return [i] }
+        if s.catalogue[i].name() == name { found.push(i) }
+    }
+    found
+}
+
+pub fn EventSettings.allows(s: EventSettings, id: str) -> bool { s.enabled && !s.disabled.contains(id) }
+
+/// The holiday the user means by an id or a bare name, or the message to show.
+pub fn EventSettings.find(s: EventSettings, text: str) -> Result<EventDef, str> {
+    let name = text.trim()
+    let found = s.named_like(name)
+    if found.is_empty() {
+        return .Err("unknown event '$name' (weathrz --list-events --country <code> shows the ids)")
+    }
+    if found.len() == 1 { return .Ok(s.catalogue[found[0]].clone()) }
+    let ids: Vec<str> = []
+    for i in found {
+        if s.catalogue[i].country() is .Some(_) && s.catalogue[i].belongs_to(s.country) { return .Ok(s.catalogue[i].clone()) }
+        ids.push(s.catalogue[i].id.clone())
+    }
+    .Err("'$name' is a holiday in several countries; pick one of ${weathrz.util.join(ids, ", ")}")
+}
+
+/// Moves to a place, and to its country unless the user chose one.
+pub fn EventSettings.locate(mut s: EventSettings, latitude: f64, longitude: f64) {
+    s.place = .Some(Place { latitude, longitude })
+    if s.country_setting is .Auto && s.named is .Some(named) {
+        if (named.latitude - latitude).abs() < SAME_PLACE && (named.longitude - longitude).abs() < SAME_PLACE {
+            s.country = named.country.clone()
+            return
+        }
+    }
+    s.country = country_for(s.country_setting, latitude, longitude)
+}
+
+/// This time round of a holiday, or the next, with its evenings at the real sunset when the
+/// place is known.
+pub fn EventSettings.occurrence_at(s: EventSettings, def: EventDef, now: weathrz.time.Civil) -> Option<Occurrence> {
+    match s.place {
+        .Some(place) if follows_sunset(def) => sunset_occurrence(def, now, place, s.zone)
+        _ => next_occurrence(def, now)
+    }
+}

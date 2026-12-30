@@ -1,0 +1,79 @@
+/// Cars on the road out of town in the week before Idulfitri.
+namespace weathrz.animation
+
+pub const MUDIK_CARS_ID: str = "mudik_cars"
+
+const CAR: str = " _[##]_\n/_|__|_\\_\n'-O----O-'"
+/// `X` stands for the colour of the car's body.
+const CAR_MASK: str = " XnNNnX\nXXXXXXXXX\nXXsXXXXsXX"
+const CAR_WIDTH: f32 = 10.0
+const CAR_ROWS: u16 = 3
+const BODY_LETTERS: [u32; 6] = ['r', 'b', 'c', 'g', 'm', 'y']
+const CAR_SPEED: f32 = 0.25
+const SHORTEST_CAR_GAP: u32 = 60
+const LONGEST_CAR_GAP: u32 = 240
+const FOLLOWING_DISTANCE: f32 = 4.0
+
+@derive(Copy)
+struct MudikCar { x: f32, letter: u32 }
+
+pub struct MudikCars {
+    priv shape: Vec<HolidayCell>
+    priv cars: Vec<MudikCar>
+    priv frames_until_next: u32
+}
+
+pub fn MudikCars.new() -> MudikCars {
+    MudikCars { shape: holiday_cells(CAR, CAR_MASK), cars: [], frames_until_next: 0 }
+}
+
+/// The first row of the road, if the soil is deep enough for one.
+priv fn car_lane_top(ground_y: u16, height: u16) -> Option<u16> {
+    let top = ground_y + 1
+    if top + CAR_ROWS <= height { .Some(top) } else { .None }
+}
+
+priv fn advance_cars(mut m: MudikCars, traffic: bool, width: u16, mut rng: weathrz.rng.Rng) {
+    for car in mut m.cars { car.x += CAR_SPEED }
+    let right = width.to_f32()
+    m.cars.retain { car => car.x < right }
+    if !traffic { return }
+    if m.frames_until_next > 0 {
+        m.frames_until_next -= 1
+        return
+    }
+    for car in m.cars { if car.x + CAR_WIDTH < CAR_WIDTH + FOLLOWING_DISTANCE { return } }
+    m.cars.push(MudikCar { x: -CAR_WIDTH, letter: BODY_LETTERS[rng.pick(0, BODY_LETTERS.len() - 1)] })
+    m.frames_until_next = rng.pick_u32(SHORTEST_CAR_GAP, LONGEST_CAR_GAP)
+}
+
+priv fn placed_cars(m: MudikCars, lane_top: u16, size: Size) -> Vec<Placed> {
+    let out: Vec<Placed> = []
+    for car in m.cars {
+        let left = car.x.round().to_i32()
+        for cell in m.shape {
+            let painted = HolidayCell { letter: if cell.letter == 'X' { car.letter } else { cell.letter }, ..cell }
+            push_cell(mut out, painted, left, lane_top.to_i32(), size)
+        }
+    }
+    out
+}
+
+pub impl System for MudikCars {
+    fn id(s: Self) -> str { MUDIK_CARS_ID }
+
+    fn layer(s: Self) -> RenderLayer { .PostScene }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool {
+        car_lane_top(ctx.horizon_y, ctx.size.height).is_some() && (ctx.events.has(.Mudik) || !s.cars.is_empty())
+    }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {
+        advance_cars(mut s, ctx.events.has(.Mudik), ctx.size.width, mut rng)
+    }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        let .Some(top) = car_lane_top(ctx.horizon_y, ctx.size.height) else { return }
+        draw_placed(mut r, placed_cars(s, top, ctx.size), ctx.colors.palette)
+    }
+}

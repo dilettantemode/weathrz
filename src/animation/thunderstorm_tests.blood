@@ -1,0 +1,73 @@
+namespace weathrz.animation
+
+priv fn storm_soon() -> Thunderstorm {
+    let rng = weathrz.rng.Rng.from_seed(1)
+    Thunderstorm { next_strike_in: 0, ..Thunderstorm.new(110, 32, mut rng) }
+}
+
+test "a bolt grows down, strikes and stays above the roofline" {
+    let storm = storm_soon()
+    let rng = weathrz.rng.Rng.from_seed(4)
+    let last: u64 = 0
+    let first: Option<u64> = .None
+    let length: u64 = 0
+    let whole = false
+    let flashes: u64 = 0
+    for _ in 0..40 {
+        storm_on(mut storm, Size { width: 110, height: 32 }, 14, .None, mut rng)
+        if !storm.bolt.is_empty() {
+            // The bolt only grows.
+            assert storm.shown >= last
+            last = storm.shown
+            length = storm.bolt.len()
+            if first is .None && last > 0 { first = .Some(last) }
+            if last == length { whole = true }
+            for segment in storm.bolt { assert segment.y <= 14 }
+        }
+        if storm.flashing { flashes += 1 }
+    }
+    let .Some(shown) = first else { fail NotFound {} }
+    assert shown < length
+    assert whole
+    assert flashes >= 1
+}
+
+test "a bolt zigzags with one lean and forks away" {
+    let moon: Option<(u16, u16)> = .Some((60, 71))
+    let bolts: u64 = 0
+    for seed in 0..60u64 {
+        let rng = weathrz.rng.Rng.from_seed(seed)
+        let bolt = new_bolt(Size { width: 120, height: 40 }, 24, moon, mut rng)
+        if bolt.is_empty() { continue }
+        bolts += 1
+        let trunk: Vec<Segment> = []
+        for segment in bolt { if !segment.fork { trunk.push(segment) } }
+        assert clear_of_moon(moon, trunk[0].x)
+        let run: u64 = 1
+        for i in 1..trunk.len() {
+            assert trunk[i].y == trunk[i - 1].y + 1
+            run = if trunk[i].ch == trunk[i - 1].ch { run + 1 } else { 1 }
+            assert run <= 4
+        }
+        let end = trunk[trunk.len() - 1].y
+        for segment in bolt {
+            if !segment.fork { continue }
+            assert segment.y.to_i32() + FORK_CLEAR <= end.to_i32() + 1
+            // A fork never runs beside the trunk.
+            assert segment.ch != trunk[(segment.y - trunk[0].y).to_u64()].ch
+        }
+    }
+    assert bolts > 0
+}
+
+test "with no room above the roof the sky still flashes" {
+    let storm = storm_soon()
+    let rng = weathrz.rng.Rng.from_seed(4)
+    let flashes: u64 = 0
+    for _ in 0..10 {
+        storm_on(mut storm, Size { width: 80, height: 20 }, 3, .None, mut rng)
+        assert storm.bolt.is_empty()
+        if storm.flashing { flashes += 1 }
+    }
+    assert flashes >= 1
+}

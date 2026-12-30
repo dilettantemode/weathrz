@@ -1,0 +1,100 @@
+/// Small text and number helpers that Blood's standard library does not have under one name.
+/// Characters are Unicode scalars, `u32`, everywhere in this app.
+namespace weathrz.util
+
+/// `a - b`, or 0 when `b` is larger.
+pub fn less16(a: u16, b: u16) -> u16 { if a > b { a - b } else { 0 } }
+pub fn less32(a: u32, b: u32) -> u32 { if a > b { a - b } else { 0 } }
+pub fn less64(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+pub fn gap16(a: u16, b: u16) -> u16 { if a > b { a - b } else { b - a } }
+
+/// The smaller integer type's top value stands in for anything too large.
+pub fn fit16(n: u64) -> u16 { if n > 65535 { 65535 } else { n.to_u16() } }
+
+/// The characters of `s`.
+pub fn chars(s: str) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c: u32 in s.chars() { out.push(c) }
+    out
+}
+
+/// How many characters `s` has, not how many bytes.
+pub fn width(s: str) -> u64 {
+    let n: u64 = 0
+    for _c: u32 in s.chars() { n += 1 }
+    n
+}
+
+pub fn text(chars: [u32]) -> str {
+    let out = ""
+    for c in chars { out.push_scalar(c) }
+    out
+}
+
+pub fn char_at(s: str, index: u64) -> Option<u32> {
+    let n: u64 = 0
+    for c: u32 in s.chars() {
+        if n == index { return .Some(c) }
+        n += 1
+    }
+    .None
+}
+
+pub fn join(parts: [str], with: str) -> str {
+    let out = ""
+    for i in 0..parts.len() {
+        if i > 0 { out.push(with) }
+        out.push(parts[i])
+    }
+    out
+}
+
+/// The shortest digits that read back as `x`, never with an exponent: `30`, `-2.5`, `0.00001`.
+/// Blood's own `"$x"` writes `30.0` and `1e-5`.
+pub fn plain(x: f64) -> str {
+    let shown = "$x"
+    if shown.ends_with(".0") { return shown[..shown.len() - 2].clone() }
+    let parts = shown.split("e")
+    if parts.len() != 2 { return shown }
+    let exponent = std.num.parse_i64(parts[1]) catch { _ => return shown }
+    spelled_out(parts[0], exponent)
+}
+
+/// `mantissa`, like `-1.25`, times ten to the `exponent`, in plain digits.
+priv fn spelled_out(mantissa: str, exponent: i64) -> str {
+    let sign = if mantissa.starts_with("-") { "-" } else { "" }
+    let digits = mantissa.replace("-", "").replace(".", "")
+    // How many digits stand before the point.
+    let whole = exponent + 1
+    if whole <= 0 { return "${sign}0.${"0".repeat((-whole).to_u64())}$digits" }
+    let count = whole.to_u64()
+    if count >= digits.len() { return "$sign$digits${"0".repeat(count - digits.len())}" }
+    "$sign${digits[..count]}.${digits[count..]}"
+}
+
+/// `x` with exactly `decimals` digits after the point; an exact tie goes to the even digit.
+pub fn fixed(x: f64, decimals: u64) -> str { std.text.fmt_f64_fixed_ties_even(x, decimals) }
+
+/// `n` with zeros in front up to `width` digits.
+pub fn zeros(n: u64, width: u64) -> str {
+    let out = ""
+    std.text.push_u64_pad_start(mut out, n, width, std.text.Char('0'))
+    out
+}
+
+/// Quoted the way a warning shows what the user typed.
+pub fn quoted(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"")}\"" }
+
+/// Division and remainder that round toward minus infinity.
+pub fn div_floor(a: i64, b: i64) -> i64 {
+    let q = a / b
+    if a % b != 0 && (a < 0) != (b < 0) { q - 1 } else { q }
+}
+
+pub fn mod_floor(a: i64, b: i64) -> i64 { a - div_floor(a, b) * b }
+
+pub fn has(list: [str], wanted: str) -> bool {
+    for item in list { if item == wanted { return true } }
+    false
+}

@@ -1,0 +1,105 @@
+/// Open-Meteo, the default service. It needs no key.
+namespace weathrz.weather
+
+const OPEN_METEO_URL: str = "https://api.open-meteo.com/v1/forecast"
+const OPEN_METEO_CURRENT: str = "temperature_2m,is_day,precipitation,weather_code,wind_speed_10m,wind_direction_10m,relative_humidity_2m,apparent_temperature,uv_index"
+const OPEN_METEO_HOURLY: str = "precipitation_probability,weather_code,precipitation"
+const OUTLOOK_HOURS: u64 = 13
+
+@derive(std.Json)
+priv struct OpenMeteoReply {
+    current: OpenMeteoNow
+    hourly: Option<OpenMeteoHours>
+    utc_offset_seconds: Option<i32>
+}
+
+@derive(std.Json)
+priv struct OpenMeteoNow {
+    time: str
+    temperature_2m: f64
+    is_day: f64
+    precipitation: f64
+    weather_code: f64
+    wind_speed_10m: f64
+    wind_direction_10m: f64
+    relative_humidity_2m: Option<f64>
+    apparent_temperature: Option<f64>
+    uv_index: Option<f64>
+}
+
+/// One list per quantity, in step with `time`. The service leaves gaps as null.
+@derive(std.Json)
+priv struct OpenMeteoHours {
+    time: Vec<str>
+    precipitation_probability: Vec<Option<f64>> = []
+    weather_code: Vec<Option<f64>> = []
+    precipitation: Vec<Option<f64>> = []
+}
+
+priv fn open_meteo_url(location: WeatherLocation, units: WeatherUnits) -> str {
+    let temperature = match units.temperature { .Celsius => "celsius", .Fahrenheit => "fahrenheit" }
+    let wind_speed = match units.wind_speed { .Kmh => "kmh", .Ms => "ms", .Mph => "mph", .Kn => "kn" }
+    let precipitation = match units.precipitation { .Mm => "mm", .Inch => "inch" }
+    let url = "$OPEN_METEO_URL?${coordinate_query(location)}&current=$OPEN_METEO_CURRENT"
+    url.push("&hourly=$OPEN_METEO_HOURLY&forecast_hours=$OUTLOOK_HOURS&temperature_unit=$temperature")
+    url.push("&wind_speed_unit=$wind_speed&precipitation_unit=$precipitation&timezone=auto")
+    url
+}
+
+/// How every weather service here takes a place.
+priv fn coordinate_query(location: WeatherLocation) -> str {
+    "latitude=${weathrz.util.plain(location.latitude)}&longitude=${weathrz.util.plain(location.longitude)}"
+}
+
+/// The value at `index`, or nothing for a gap or a list that ends early.
+priv fn hour_value(values: [Option<f64>], index: u64) -> Option<f64> {
+    if index < values.len() { values[index] } else { .None }
+}
+
+priv fn outlook_points(hours: OpenMeteoHours, unit: PrecipitationUnit) -> Vec<HourPoint> {
+    let points: Vec<HourPoint> = []
+    for i in 0..hours.time.len() {
+        let probability: Option<u8> = match hour_value(hours.precipitation_probability, i) {
+            .Some(percent) => .Some(percent.max(0.0).min(100.0).round().to_u8())
+            .None => .None
+        }
+        points.push(HourPoint {
+            time: hours.time[i].clone(),
+            probability,
+            code: (hour_value(hours.weather_code, i) ?? 0.0).round().to_i32(),
+            precipitation: normalize_precipitation(hour_value(hours.precipitation, i) ?? 0.0, unit),
+        })
+    }
+    points
+}
+
+/// Reads a forecast reply whose numbers are in `units`.
+priv fn read_open_meteo(body: str, units: WeatherUnits, moon_phase: f64) -> WeatherData fails { std.json.Bad } {
+    let reply = std.json.decode<OpenMeteoReply>(body)?
+    let now = reply.current
+    WeatherData {
+        condition: WeatherCondition.from_wmo(now.weather_code.round().to_i32()),
+        temperature: normalize_temperature(now.temperature_2m, units.temperature),
+        precipitation: normalize_precipitation(now.precipitation, units.precipitation),
+        wind_speed: normalize_wind_speed(now.wind_speed_10m, units.wind_speed),
+        wind_direction: now.wind_direction_10m,
+        sun: CelestialEvents { is_day: now.is_day.round() == 1.0, utc_offset_secs: reply.utc_offset_seconds },
+        moon_phase: .Some(moon_phase),
+        humidity: now.relative_humidity_2m,
+        timestamp: now.time,
+        feels_like: match now.apparent_temperature {
+            .Some(value) => .Some(normalize_temperature(value, units.temperature))
+            .None => .None
+        },
+        uv_index: now.uv_index,
+        outlook: match reply.hourly { .Some(hours) => outlook_points(hours, units.precipitation), .None => [] },
+    }
+}
+
+priv fn fetch_open_meteo(location: WeatherLocation, units: WeatherUnits) -> WeatherData
+    needs { weathrz.http.Http, std.sys.Clock } fails { weathrz.error.NetworkError }
+{
+    let url = open_meteo_url(location, units)
+    let body = weathrz.http.fetch_ok(weathrz.http.Request.get(url))?
+    read_open_meteo(body, units, weathrz.astro.moon_phase(weathrz.time.Utc.now())) catch { _ => fail .BadJson(url) }
+}

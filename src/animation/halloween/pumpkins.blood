@@ -1,0 +1,100 @@
+/// A pumpkin on each side of the path at Halloween; their faces flicker at night.
+namespace weathrz.animation
+
+pub const PUMPKINS_ID: str = "halloween_pumpkins"
+const PUMPKIN_WIDTH: i32 = 8
+const PUMPKIN_HEIGHT: i32 = 3
+const GLOW_CHANCE: f64 = 0.8
+const FLICKER_FRAMES: (u32, u32) = (3, 12)
+
+@derive(Copy, Eq, Show)
+enum PumpkinPart { Body, Face, Stem }
+
+/// A character of the pumpkin as it is on the pane.
+@derive(Copy)
+struct PumpkinCell { x: u16, y: u16, ch: u32, color: weathrz.render.Color }
+
+@derive(Copy)
+struct Candle { lit: bool = true, frames_until_flicker: u32 = 0 }
+
+pub struct Pumpkins {
+    /// The drawing with the blanks inside it, so that no soil shows through.
+    priv art: Vec<(i32, i32, u32)>
+    priv candles: [Candle; 2]
+}
+
+pub fn Pumpkins.new() -> Pumpkins {
+    let art: Vec<(i32, i32, u32)> = []
+    let y: i32 = 0
+    for line in weathrz.assets.HALLOWEEN_PUMPKIN.lines() {
+        let row = weathrz.util.chars(line)
+        if inked_span(row) is .Some((first, last)) {
+            for x in first..last + 1 { art.push((x.to_i32(), y, row[x])) }
+        }
+        y += 1
+    }
+    Pumpkins { art: move art, candles: [Candle {}; 2] }
+}
+
+priv fn pumpkin_part(ch: u32) -> PumpkinPart {
+    match ch { '^' | 'v' => .Face, '\\' | '/' => .Stem, _ => .Body }
+}
+
+/// The top left corners of the two pumpkins, two columns away from the path.
+pub fn pumpkin_corners(door: weathrz.scene.DoorAnchor) -> [(i32, i32); 2] {
+    let top = door.ground_y.to_i32() - 1
+    [(door.x.to_i32() - 1 - PUMPKIN_WIDTH, top), (door.x.to_i32() + 6, top)]
+}
+
+priv fn flicker(mut p: Pumpkins, mut rng: weathrz.rng.Rng) {
+    for candle in mut p.candles {
+        if candle.frames_until_flicker > 0 {
+            candle.frames_until_flicker -= 1
+        } else {
+            candle.lit = rng.chance(GLOW_CHANCE)
+            candle.frames_until_flicker = rng.pick_u32(FLICKER_FRAMES.0, FLICKER_FRAMES.1)
+        }
+    }
+}
+
+priv fn pumpkin_cells(
+    p: Pumpkins, door: weathrz.scene.DoorAnchor, size: Size, is_day: bool, shades: [weathrz.render.Color; 3],
+) -> Vec<PumpkinCell> {
+    let out: Vec<PumpkinCell> = []
+    let corners = pumpkin_corners(door)
+    for i in 0..2u64 {
+        let (left, top) = corners[i]
+        let fits = left >= 0 && top >= 0 && left + PUMPKIN_WIDTH <= size.width.to_i32()
+            && top + PUMPKIN_HEIGHT <= size.height.to_i32()
+        if !fits { continue }
+        let glows = !is_day && p.candles[i].lit
+        for cell in p.art {
+            let color = match pumpkin_part(cell.2) {
+                .Stem => shades[2]
+                .Face => if glows { shades[1] } else { shades[0] }
+                .Body => shades[0]
+            }
+            out.push(PumpkinCell { x: (left + cell.0).to_u16(), y: (top + cell.1).to_u16(), ch: cell.2, color })
+        }
+    }
+    out
+}
+
+pub impl System for Pumpkins {
+    fn id(s: Self) -> str { PUMPKINS_ID }
+
+    fn layer(s: Self) -> RenderLayer { .PostScene }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool { ctx.events.has(.Halloween) && ctx.door is .Some(_) }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {
+        flicker(mut s, mut rng)
+    }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        let .Some(door) = ctx.door else { return }
+        for cell in pumpkin_cells(s, door, ctx.size, ctx.conditions.sun.is_day, ctx.colors.pumpkin) {
+            r.render_char(cell.x, cell.y, cell.ch, cell.color)
+        }
+    }
+}

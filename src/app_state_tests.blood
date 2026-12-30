@@ -1,0 +1,297 @@
+namespace weathrz.app_state
+
+const NOON: weathrz.time.Utc = weathrz.time.Utc { ms: 1_704_110_400_000 }
+
+priv fn place(latitude: f64, longitude: f64) -> weathrz.weather.WeatherLocation {
+    weathrz.weather.WeatherLocation { latitude, longitude }
+}
+
+/// A clear day somewhere, bar not built yet.
+priv fn clear_at(
+    latitude: f64, longitude: f64, move city: Option<str>, display: weathrz.config.LocationDisplay,
+) -> AppState {
+    let app = AppState { location: place(latitude, longitude), city_name: move city, location_display: display }
+    app.update_weather(weathrz.weather.WeatherData {
+        condition: .Clear,
+        temperature: 20.0,
+        precipitation: 0.0,
+        wind_speed: 10.0,
+        wind_direction: 0.0,
+        moon_phase: .Some(0.5),
+        timestamp: "2024-01-01T12:00:00Z",
+        sun: weathrz.weather.CelestialEvents { is_day: true },
+    })
+    app
+}
+
+/// The bar's text for these coordinates.
+priv fn line_at(latitude: f64, longitude: f64) -> str {
+    let app = clear_at(latitude, longitude, .None, .Coordinates)
+    app.update_cached_info(NOON)
+    app.cached_weather_info
+}
+
+priv fn alpharetta(city: Option<str>, display: weathrz.config.LocationDisplay) -> str {
+    let app = clear_at(34.0754, -84.2941, city.clone(), display)
+    app.update_cached_info(NOON)
+    app.cached_weather_info
+}
+
+priv fn jakarta() -> AppState {
+    let app = clear_at(-6.2, 106.8, .Some("Jakarta"), .City)
+    app.set_icon_mode(.Nerd)
+    app
+}
+
+priv fn pumpkin() -> Option<weathrz.hud.Greeting> {
+    .Some(weathrz.hud.Greeting { icon: '\u{f0bbf}', text: "Happy Halloween", short: .None })
+}
+
+priv fn bar_texts(app: AppState) -> Vec<str> { app.cached_hud_segments.map { part => part.text.clone() } }
+
+test "New York is north and west" {
+    let line = line_at(40.7128, -74.0060)
+    assert line.contains("40.71°N")
+    assert line.contains("74.01°W")
+}
+
+test "Sydney is south and east" {
+    let line = line_at(-33.8688, 151.2093)
+    assert line.contains("33.87°S")
+    assert line.contains("151.21°E")
+}
+
+test "London is just west of the meridian" {
+    let line = line_at(51.5074, -0.1278)
+    assert line.contains("51.51°N")
+    assert line.contains("0.13°W")
+}
+
+test "São Paulo is south and west" {
+    let line = line_at(-23.5505, -46.6333)
+    assert line.contains("23.55°S")
+    assert line.contains("46.63°W")
+}
+
+test "Tokyo is north and east" {
+    let line = line_at(35.6762, 139.6503)
+    assert line.contains("35.68°N")
+    assert line.contains("139.65°E")
+}
+
+test "zero counts as north and east" {
+    let line = line_at(0.0, 0.0)
+    assert line.contains("0.00°N")
+    assert line.contains("0.00°E")
+}
+
+test "coordinates are shown without the city" {
+    let line = alpharetta(.Some("Alpharetta"), .Coordinates)
+    assert line.contains("Location: 34.08°N, 84.29°W")
+    assert !line.contains("Alpharetta")
+}
+
+test "the city is shown without coordinates" {
+    let line = alpharetta(.Some("Alpharetta"), .City)
+    assert line.contains("Location: Alpharetta")
+    assert !line.contains("34.08°N")
+}
+
+test "without a city its coordinates stand in" {
+    assert alpharetta(.None, .City).contains("Location: 34.08°N, 84.29°W")
+}
+
+test "city and coordinates can be shown together" {
+    assert alpharetta(.Some("Alpharetta"), .Mixed).contains("Location: Alpharetta (34.08°N, 84.29°W)")
+}
+
+test "city and coordinates without a city are plain coordinates" {
+    let line = alpharetta(.None, .Mixed)
+    assert line.contains("Location: 34.08°N, 84.29°W")
+    assert !line.contains("(")
+}
+
+test "a new location drops the old weather and waits for fresh" {
+    let app = clear_at(-6.2088, 106.8456, .Some("Jakarta"), .City)
+    app.set_offline_mode(true)
+    app.update_cached_info(NOON)
+    app.set_location(place(1.2897, 103.8501), .Some("Singapore"))
+    assert app.location.latitude == 1.2897
+    assert app.location.longitude == 103.8501
+    assert app.location_label() == .Some("Singapore")
+    assert app.current_weather is .None
+    assert !app.is_offline
+    app.update_cached_info(NOON)
+    assert app.cached_weather_info.starts_with("Weather: Loading")
+}
+
+test "with icons the bar is built from coloured parts" {
+    let app = jakarta()
+    app.update_cached_info(NOON)
+    assert bar_texts(app) == [
+        "\u{e30d} Clear",
+        "   ",
+        "\u{e350} 20.0°C",
+        "   ",
+        "\u{e34b} 36.0 km/h",
+        "   ",
+        "\u{e371} 0.0 mm",
+        "   ",
+        "\u{f041} Jakarta",
+    ]
+    assert app.cached_weather_info.contains("Press 'q' to quit")
+}
+
+test "without icons the parts spell the line" {
+    let app = clear_at(40.7128, -74.0060, .None, .Coordinates)
+    app.update_cached_info(NOON)
+    assert app.cached_hud_segments.len() > 1
+    let line = weathrz.util.join(bar_texts(app), "")
+    assert line == app.cached_weather_info
+    assert line.ends_with(" | Press 'q' to quit, '?' for help")
+}
+
+test "while loading the bar says so" {
+    let app = AppState.new(place(0.0, 0.0))
+    app.set_icon_mode(.Nerd)
+    app.update_cached_info(NOON)
+    assert bar_texts(app) == ["Weather: Loading... |"]
+    app.set_offline_mode(true)
+    app.update_cached_info(NOON)
+    assert bar_texts(app) == ["Offline · retrying"]
+}
+
+test "the greeting leads the bar with icons" {
+    let app = jakarta()
+    app.set_greeting(pumpkin())
+    app.update_cached_info(NOON)
+    assert bar_texts(app).slice(0, 3) == ["\u{f0bbf} Happy Halloween", "   ", "\u{e30d} Clear"]
+    assert app.cached_hud_segments[0].role == .Greeting
+}
+
+test "the greeting comes before the offline mark" {
+    let app = jakarta()
+    app.set_greeting(pumpkin())
+    app.set_offline_mode(true)
+    app.update_cached_info(NOON)
+    let bar = app.cached_hud_segments
+    assert bar[0].role == .Greeting && bar[1].role == .Separator && bar[2].role == .Offline
+}
+
+test "the offline mark says how old the reading is" {
+    let app = jakarta()
+    app.set_offline_mode(true)
+    app.set_offline_age(.Some("12 min"))
+    app.update_cached_info(NOON)
+    assert bar_texts(app)[0] == "OFFLINE · 12 min"
+    assert app.cached_weather_info.starts_with("OFFLINE · 12 min | Weather: Clear")
+}
+
+test "the greeting leads the bar without icons" {
+    let app = clear_at(40.7128, -74.0060, .None, .Coordinates)
+    app.set_greeting(pumpkin())
+    app.update_cached_info(NOON)
+    let texts = bar_texts(app)
+    assert texts[0] == "Happy Halloween | "
+    assert weathrz.util.join(texts.slice(1, texts.len()), "") == app.cached_weather_info
+}
+
+test "the fitted bar follows the width and every rebuild" {
+    let app = jakarta()
+    app.update_cached_info(NOON)
+    let wide = weathrz.hud.fit(app.cached_hud_segments, 200, app.icon_mode)
+    let narrow = weathrz.hud.fit(app.cached_hud_segments, 30, app.icon_mode)
+    assert app.hud_bar(200) == wide
+    assert app.hud_bar(30) == narrow
+    app.set_greeting(pumpkin())
+    app.update_cached_info(NOON)
+    let greeted = weathrz.hud.fit(app.cached_hud_segments, 30, app.icon_mode)
+    assert app.hud_bar(30) == greeted
+    assert app.hud_bar(200)[0].role == .Greeting
+}
+
+test "only a changed greeting rebuilds the bar" {
+    let app = jakarta()
+    app.update_cached_info(NOON)
+    assert !app.weather_info_needs_update
+    app.set_greeting(pumpkin())
+    assert app.weather_info_needs_update
+    app.update_cached_info(NOON)
+    app.set_greeting(pumpkin())
+    assert !app.weather_info_needs_update
+    app.set_greeting(.None)
+    assert app.weather_info_needs_update
+    app.update_cached_info(NOON)
+    for part in app.cached_hud_segments { assert part.role != .Greeting }
+}
+
+test "the greeting shows while loading" {
+    let app = AppState.new(place(0.0, 0.0))
+    app.set_icon_mode(.Nerd)
+    app.set_greeting(pumpkin())
+    app.update_cached_info(NOON)
+    let bar = app.cached_hud_segments
+    assert bar[0].role == .Greeting
+    assert bar[bar.len() - 1].text.starts_with("Weather: Loading...")
+}
+
+priv fn air(us_aqi: u16, age: i64) -> weathrz.weather.AirQuality {
+    weathrz.weather.AirQuality { us_aqi, fetched_at: .Some(NOON.plus(-age)) }
+}
+
+test "air quality and humidity join the bar" {
+    let app = jakarta()
+    if app.current_weather is .Some(weather) {
+        let humid = weather.clone()
+        humid.humidity = .Some(58.0)
+        app.current_weather = .Some(humid)
+    }
+    app.set_air_quality(weathrz.weather.AirQuality { us_aqi: 212 })
+    app.update_cached_info(NOON)
+    assert bar_texts(app).contains("\u{e373} 58%")
+    assert bar_texts(app).contains("\u{f0d43} 212 \u{f157c}")
+    assert app.cached_weather_info.contains(" | Humidity: 58% | AQI: 212 very unhealthy | Location: Jakarta")
+}
+
+test "stale air quality leaves the bar" {
+    let app = jakarta()
+    app.set_air_quality(air(90, 4 * weathrz.time.HOUR))
+    assert app.fresh_aqi(NOON) == .None
+    app.set_air_quality(air(90, 10 * weathrz.time.MINUTE))
+    assert app.fresh_aqi(NOON) == .Some(90)
+    app.set_air_quality(air(90, 4 * weathrz.time.HOUR))
+    app.update_cached_info(NOON)
+    for part in app.cached_hud_segments { assert !(part.role is .Aqi(_)) }
+}
+
+test "a new location clears the air quality" {
+    let app = jakarta()
+    app.set_air_quality(weathrz.weather.AirQuality { us_aqi: 50 })
+    app.set_location(place(1.3, 103.8), .Some("Singapore"))
+    assert app.air_quality is .None
+}
+
+test "stale air quality is dropped without a weather update" {
+    let app = jakarta()
+    app.set_air_quality(air(120, 10 * weathrz.time.MINUTE))
+    app.update_cached_info(NOON)
+    assert !app.drop_stale_air_quality(NOON)
+    assert !app.weather_info_needs_update
+    let later = NOON.plus(4 * weathrz.time.HOUR)
+    assert app.drop_stale_air_quality(later)
+    assert app.air_quality is .None
+    assert app.weather_info_needs_update
+    assert !app.drop_stale_air_quality(later)
+    app.set_air_quality(weathrz.weather.AirQuality { us_aqi: 120 })
+    assert !app.drop_stale_air_quality(later)
+}
+
+test "the loading mark turns ten times a second at most" {
+    let app = AppState.new(place(0.0, 0.0))
+    app.update_cached_info(NOON)
+    app.update_loading_animation(99_999_999)
+    assert !app.weather_info_needs_update
+    app.update_loading_animation(100_000_000)
+    app.update_cached_info(NOON)
+    assert app.cached_weather_info == "Weather: Loading... /"
+}

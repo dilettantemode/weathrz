@@ -1,0 +1,51 @@
+namespace weathrz.animation
+
+test "paired characters swap and symmetric ones stay" {
+    assert mirror_char('/') == .Some('\\')
+    assert mirror_char(')') == .Some('(')
+    assert mirror_char('>') == .Some('<')
+    assert mirror_char('o') == .Some('o')
+    assert mirror_char('`') == .Some('\'')
+    assert mirror_char('\'') == .Some('`')
+    assert mirror_char('P') == .None
+}
+
+test "mirroring turns the rows round and doing it twice gives the original" {
+    let rows: Vec<str> = ["  /\\", "<(__)"]
+    let turned = mirror_rows(rows, 5).get()?
+    assert turned == [" /\\", "(__)>"]
+    assert mirror_rows(turned, 5) == .Some(rows.clone())
+    assert mirror_rows(["AIR CO"], 6) == .None
+}
+
+test "poses mirror at the width of the piece so they stay aligned" {
+    let right = Drawing { frames: [["/="], ["/=="]], masks: [["ab"], ["abc"]] }
+    let left = right.mirrored().get()?
+    assert left.frames == [[" =\\"], ["==\\"]]
+    assert left.masks == [[" ba"], ["cba"]]
+    assert left.mirrored() == .Some(right.clone())
+    assert Drawing { frames: [["PAN"]] }.mirrored() == .None
+}
+
+priv fn can_mirror(text: str) -> bool {
+    for picture in parse_pictures(text) { if mirror_rows(picture, rows_width(picture)) == .None { return false } }
+    true
+}
+
+test "exactly the one-sided aircraft that can be mirrored are" {
+    let safe: Vec<str> = []
+    let flagged: Vec<str> = []
+    for def in FLYERS {
+        if def.kind == .Character { continue }
+        if def.fill == .Mirror { flagged.push(def.id.clone()) }
+        let one_sided = (def.right == "") != (def.left == "")
+        let has_text = def.id == "trijet" || def.id == "banner"
+        if one_sided && def.fill != .Same && !has_text && can_mirror(if def.right == "" { def.left } else { def.right }) {
+            safe.push(def.id.clone())
+        }
+    }
+    safe.sort()
+    flagged.sort()
+    assert safe == flagged
+    assert flagged == ["airship", "biplane", "blimp", "fighter", "mini-plane", "prop", "sleigh"]
+}

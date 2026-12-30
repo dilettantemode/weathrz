@@ -1,0 +1,31 @@
+name: Set up Blood
+description: Installs the Blood release that package.blood pins, after checking its SHA-256
+
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        version=0.0.27
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64)
+            platform=linux-x86_64
+            sum=cf8ed8424b7a6bf28425c3464ba9f4d4c005bd0a3c424a14df612ece0e28878a ;;
+          macOS-ARM64)
+            platform=macos-arm64
+            sum=cc95dee3f8a31e936fe7514a99278d6b0498cbb72079a117b37cb08515e1ce2a ;;
+          *)
+            echo "no Blood toolchain is pinned for $RUNNER_OS-$RUNNER_ARCH" >&2
+            exit 1 ;;
+        esac
+        archive=$RUNNER_TEMP/blood.tar.gz
+        home=$HOME/.blood/toolchains/v$version
+        curl -fsSL --proto '=https' --retry 3 -o "$archive" \
+          "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$platform.tar.gz"
+        if command -v sha256sum >/dev/null; then check=(sha256sum -c -); else check=(shasum -a 256 -c -); fi
+        echo "$sum  $archive" | "${check[@]}"
+        mkdir -p "$home"
+        tar -xzf "$archive" -C "$home"
+        rm "$archive"
+        echo "$home" >> "$GITHUB_PATH"
+        "$home/blood" --version

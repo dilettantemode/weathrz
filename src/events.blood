@@ -1,0 +1,276 @@
+/// Holidays: which ones there are, when they fall, and which are on right now.
+namespace weathrz.events
+
+pub const HALLOWEEN: str = "halloween"
+pub const CHRISTMAS_LIGHTS: str = "christmas_lights"
+pub const CHRISTMAS: str = "christmas"
+pub const CHRISTMAS_SEASON: str = "christmas_season"
+pub const LIGHTS_TO_JANUARY_7: str = "lights_to_january_7"
+pub const NEW_YEAR_LIGHTS: str = "new_year_lights"
+pub const NEW_YEAR: str = "new_year"
+pub const ISRA_MIKRAJ: str = "id:isra_mikraj"
+pub const IMLEK: str = "id:imlek"
+pub const RAMADAN: str = "id:ramadan"
+pub const NYEPI: str = "id:nyepi"
+pub const MUDIK: str = "id:mudik"
+pub const IDULFITRI: str = "id:idulfitri"
+pub const JUMAT_AGUNG: str = "id:jumat_agung"
+pub const PASKAH: str = "id:paskah"
+pub const KENAIKAN: str = "id:kenaikan"
+pub const IDULADHA: str = "id:iduladha"
+pub const WAISAK: str = "id:waisak"
+pub const MUHARAM: str = "id:muharam"
+pub const MAULID: str = "id:maulid"
+pub const KEMERDEKAAN: str = "id:kemerdekaan"
+pub const AGUSTUSAN: str = "id:agustusan"
+pub const PANCASILA: str = "id:pancasila"
+pub const HARI_BURUH: str = "id:hari_buruh"
+
+/// What a holiday puts in the scene.
+@derive(Copy, Eq, Show)
+pub enum Look {
+    Halloween
+    ChristmasLights
+    Christmas
+    NewYear
+    LunarNewYear
+    Lanterns
+    Ramadan
+    Eid
+    Ketupat
+    Takbiran
+    Torches
+    Calm
+    Mudik
+    Waisak
+    Easter
+    Diwali
+    Fireworks
+    Candles
+    Flag
+    Bunting
+    Kites
+    Bonfire
+    Holi
+    Koinobori
+    HalfMast
+    Songkran
+    HarvestMoon
+    Carnival
+    Parol
+    Wreath
+}
+
+/// A day and hour of any year.
+@derive(Copy, Eq)
+pub struct Moment { pub month: u32, pub day: u32, pub hour: u32 }
+
+/// A listed start and end, with the holiday's own year number when it has one.
+@derive(Copy, Eq)
+pub struct Dated {
+    pub start: weathrz.time.Civil
+    pub end: weathrz.time.Civil
+    pub era: u32
+    pub tentative: bool
+}
+
+@derive(Copy, Eq, Show)
+pub enum Season { Spring, Autumn }
+
+@derive(Copy, Eq)
+pub enum DayRule {
+    Fixed { month: u32, day: u32 }
+    /// The `n`th weekday of a month.
+    Nth { month: u32, weekday: std.time.Weekday, n: u32 }
+    Last { month: u32, weekday: std.time.Weekday }
+    /// Days from Easter Sunday.
+    Easter { offset: i64 }
+    /// Days from Easter Sunday in the Orthodox churches.
+    Orthodox { offset: i64 }
+    Equinox { season: Season }
+}
+
+@derive(Eq)
+pub enum Dates {
+    Yearly { start: Moment, end: Moment, showcase: Moment }
+    /// `eve` starts it at six the evening before.
+    Rule { rule: DayRule, days: i64, eve: bool, showcase_hour: i64 }
+    /// `bundled` keeps the dates as they came when the user moved one; the years after the table
+    /// are reckoned from those.
+    Listed { dates: Vec<Dated>, showcase_hours: i64, bundled: Vec<Dated> }
+}
+
+@derive(Eq)
+pub struct EventDef {
+    /// `halloween`, or `id:nyepi` for one country's own.
+    pub id: str
+    pub dates: Dates
+    pub greeting: str
+    pub nerd_icon: u32
+    pub looks: Vec<Look>
+    /// Marked, but not a day off.
+    pub observance: bool = false
+}
+
+@derive(Copy, Eq)
+pub struct Place { pub latitude: f64, pub longitude: f64 }
+
+/// One time a holiday comes round.
+@derive(Copy, Eq)
+pub struct Occurrence {
+    pub start: weathrz.time.Civil
+    pub end: weathrz.time.Civil
+    /// The moment that shows it best.
+    pub showcase: weathrz.time.Civil
+    pub era: u32 = 0
+    pub tentative: bool = false
+}
+
+/// A holiday that is on, and this time round of it.
+pub struct ActiveEvent { pub def: EventDef, pub at: Occurrence }
+
+/// The holidays that are on at one moment, the one to greet with first. Usually none, seldom
+/// more than three.
+pub struct ActiveEvents {
+    pub events: Vec<ActiveEvent> = []
+    pub now: weathrz.time.Civil = weathrz.time.Civil { ms: 0 }
+    pub country: Option<str> = Option<str>.None
+    /// The evening before the lunar new year, once it has come.
+    priv lunar_eve: Option<weathrz.time.Civil> = Option<weathrz.time.Civil>.None
+    /// From one of these to the other, nothing but `now` changes.
+    priv valid_from: weathrz.time.Civil = weathrz.time.Civil { ms: 0 }
+    priv valid_until: weathrz.time.Civil = weathrz.time.Civil { ms: 0 }
+}
+
+/// The part of an id before the colon, if it has one.
+pub fn EventDef.country(def: EventDef) -> Option<str> {
+    let at = def.id.find(":") catch { _ => return .None }
+    .Some(def.id[..at].clone())
+}
+
+pub fn EventDef.name(def: EventDef) -> str {
+    let at = def.id.find(":") catch { _ => return def.id.clone() }
+    def.id[at + 1..].clone()
+}
+
+/// Yearly ones that some countries keep on other dates, or not at all.
+const NOT_KEPT: [(str, [str; 5]); 3] = [
+    (CHRISTMAS_LIGHTS, ["EG", "ET", "PH", "RU", "TR"]),
+    (CHRISTMAS, ["EG", "ET", "RU", "TR", ""]),
+    (NEW_YEAR, ["ET", "", "", "", ""]),
+]
+
+const ONLY_IN: [(str, [str; 2]); 3] = [
+    (CHRISTMAS_SEASON, ["PH", ""]),
+    (LIGHTS_TO_JANUARY_7, ["EG", "RU"]),
+    (NEW_YEAR_LIGHTS, ["TR", ""]),
+]
+
+/// Whether someone in `country` keeps this day.
+pub fn EventDef.belongs_to(def: EventDef, country: Option<str>) -> bool {
+    if def.country() is .Some(own) {
+        return if country is .Some(here) { std.text.eq_ignore_ascii_case(own, here) } else { false }
+    }
+    for (id, countries) in ONLY_IN {
+        if id == def.id { return if country is .Some(here) { weathrz.util.has(countries, here) } else { false } }
+    }
+    let .Some(here) = country else { return true }
+    for (id, countries) in NOT_KEPT { if id == def.id { return !weathrz.util.has(countries, here) } }
+    true
+}
+
+/// Nothing on, for tests and for scenes without holidays.
+pub fn ActiveEvents.none() -> ActiveEvents { ActiveEvents {} }
+
+priv fn ActiveEvents.showing(a: ActiveEvents, look: Look) -> Option<view ActiveEvent> {
+    for i in 0..a.events.len() { if a.events[i].def.looks.contains(look) { return a.events.get_view(i) } }
+    .None
+}
+
+pub fn ActiveEvents.contains(a: ActiveEvents, id: str) -> bool {
+    for on in a.events { if on.def.id == id { return true } }
+    false
+}
+
+pub fn ActiveEvents.has(a: ActiveEvents, look: Look) -> bool { a.showing(look) is .Some(_) }
+
+/// A day of silence: nothing noisy moves.
+pub fn ActiveEvents.calm(a: ActiveEvents) -> bool { a.has(.Calm) }
+
+/// The country whose version of a look to draw, as `ID` or `id`.
+pub fn ActiveEvents.country_of(a: ActiveEvents, look: Look) -> Option<str> {
+    let .Some(on) = a.showing(look) else { return .None }
+    if on.def.country() is .Some(own) { .Some(own.clone()) } else { a.country.clone() }
+}
+
+/// Milliseconds since the holiday with this id began, if it is on.
+pub fn ActiveEvents.since_start(a: ActiveEvents, id: str) -> Option<i64> {
+    for on in a.events { if on.def.id == id { return .Some(a.now.since(on.at.start)) } }
+    .None
+}
+
+/// Milliseconds since the holiday that brings this look began, if one is on.
+pub fn ActiveEvents.since_start_of(a: ActiveEvents, look: Look) -> Option<i64> {
+    let .Some(on) = a.showing(look) else { return .None }
+    .Some(a.now.since(on.at.start))
+}
+
+/// Milliseconds since six on the evening before the lunar new year, once that has come.
+pub fn ActiveEvents.since_lunar_new_year_eve(a: ActiveEvents) -> Option<i64> {
+    let .Some(eve) = a.lunar_eve else { return .None }
+    .Some(a.now.since(eve))
+}
+
+/// Brings `a` to the time `now`. Until a holiday starts or ends, or the day turns, that is only a
+/// change of the clock, so this is what to call every frame. After a change of `settings`, start
+/// again from `resolve`.
+pub fn ActiveEvents.advance(mut a: ActiveEvents, now: weathrz.time.Civil, settings: EventSettings) {
+    if now >= a.valid_from && now < a.valid_until { a.now = now } else { a = resolve(now, settings) }
+}
+
+/// What decides which holiday greets first: the user's own days, then the new year's countdown,
+/// the country's days off, its observances, and the yearly ones; shorter ones before longer ones.
+@derive(Copy, Eq, Ord)
+struct Rank { group: u8, observance: bool, hours: i64, by_rule: bool, index: u64 }
+
+priv fn rank(index: u64, def: EventDef, plain: Option<Occurrence>, own_days: u64) -> Rank {
+    if index < own_days { return Rank { group: 0, observance: false, hours: 0, by_rule: false, index } }
+    let country = def.country()
+    let group: u8 = if def.id == NEW_YEAR { 0 } else if country is .Some(_) { 1 } else { 2 }
+    let first = Rank { group, observance: def.observance, hours: 0, by_rule: false, index }
+    if country is .None || country == .Some("id") { return first }
+    let hours = if plain is .Some(at) { at.end.since(at.start) / weathrz.time.HOUR } else { 0 }
+    Rank { hours, by_rule: !(def.dates is .Listed { .. }), ..first }
+}
+
+/// Which holidays are on at `now`. `ActiveEvents.advance` reuses the answer while it holds.
+pub fn resolve(now: weathrz.time.Civil, settings: EventSettings) -> ActiveEvents {
+    let until = weathrz.time.Civil.at(now.date(), 0, 0, 0).plus(weathrz.time.DAY)
+    let on: Vec<(Rank, Occurrence)> = []
+    for i in 0..settings.catalogue.len() {
+        if !settings.catalogue[i].belongs_to(settings.country) || !settings.allows(settings.catalogue[i].id) { continue }
+        let .Some(at) = settings.occurrence_at(settings.catalogue[i], now) else { continue }
+        if now < at.start {
+            until = std.num.min(until, at.start)
+            continue
+        }
+        // Days that follow the sunset are ranked by their plain dates, which end at another time.
+        let plain = next_occurrence(settings.catalogue[i], now)
+        if plain is .Some(other) { until = std.num.min(until, other.end) }
+        until = std.num.min(until, at.end)
+        on.push((rank(i, settings.catalogue[i], plain, settings.own_days), at))
+    }
+    on.sort_by { a, b => a.0.cmp(b.0) }
+    let events: Vec<ActiveEvent> = []
+    for (rank, at) in on { events.push(ActiveEvent { def: settings.catalogue[rank.index].clone(), at }) }
+    let active = ActiveEvents { events, now, country: settings.country.clone(), valid_from: now }
+    if active.showing(.LunarNewYear) is .Some(new_year) {
+        let eve: Option<weathrz.time.Civil> = .None
+        for evening in lunar_new_year_eves(new_year.def, now.date()) {
+            if evening > now { until = std.num.min(until, evening) } else { eve = .Some(std.num.max(evening, eve ?? evening)) }
+        }
+        active.lunar_eve = eve
+    }
+    active.valid_until = until
+    active
+}

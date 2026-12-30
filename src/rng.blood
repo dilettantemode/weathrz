@@ -1,0 +1,189 @@
+/// The seeded random generator every animation draws from.
+///
+/// A ChaCha12 word stream with the seeding and range sampling of `StdRng` in the Rust library
+/// `rand` 0.10, which version 1.1.1 used, so its recorded scenes replay cell for cell.
+namespace weathrz.rng
+
+const BLOCK_WORDS: u64 = 16
+const TWO_POW_64: f64 = 18446744073709551616.0
+
+pub struct Rng {
+    priv key: [u32; 8]
+    priv counter: u64
+    priv block: [u32; 16]
+    priv next: u64
+}
+
+/// A generator seeded the way `StdRng::seed_from_u64` seeds one.
+pub fn Rng.from_seed(seed: u64) -> Rng {
+    let key: [u32; 8] = [0; 8]
+    let state = seed
+    for i in 0..8u64 {
+        state = seed_step(state)
+        key[i] = seed_word(state)
+    }
+    Rng { key, counter: 0, block: [0; 16], next: BLOCK_WORDS }
+}
+
+@overflow(wrap)
+priv fn seed_step(state: u64) -> u64 {
+    state * 0x5851_F42D_4C95_7F2D + 0xA176_54E4_6FBE_17F3
+}
+
+priv fn seed_word(state: u64) -> u32 {
+    let xorshifted = (((state >> 18) ^ state) >> 27).to_u32()
+    xorshifted.rotate_right((state >> 59).to_u32())
+}
+
+@overflow(wrap)
+priv fn quarter(mut s: [u32; 16], a: u64, b: u64, c: u64, d: u64) {
+    s[a] = s[a] + s[b]
+    s[d] = (s[d] ^ s[a]).rotate_left(16)
+    s[c] = s[c] + s[d]
+    s[b] = (s[b] ^ s[c]).rotate_left(12)
+    s[a] = s[a] + s[b]
+    s[d] = (s[d] ^ s[a]).rotate_left(8)
+    s[c] = s[c] + s[d]
+    s[b] = (s[b] ^ s[c]).rotate_left(7)
+}
+
+@overflow(wrap)
+priv fn refill(mut r: Rng) {
+    let start: [u32; 16] = [
+        0x6170_7865, 0x3320_646e, 0x7962_2d32, 0x6b20_6574,
+        r.key[0], r.key[1], r.key[2], r.key[3],
+        r.key[4], r.key[5], r.key[6], r.key[7],
+        r.counter.to_u32(), (r.counter >> 32).to_u32(), 0, 0,
+    ]
+    let s = start
+    for _ in 0..6u64 {
+        quarter(mut s, 0, 4, 8, 12)
+        quarter(mut s, 1, 5, 9, 13)
+        quarter(mut s, 2, 6, 10, 14)
+        quarter(mut s, 3, 7, 11, 15)
+        quarter(mut s, 0, 5, 10, 15)
+        quarter(mut s, 1, 6, 11, 12)
+        quarter(mut s, 2, 7, 8, 13)
+        quarter(mut s, 3, 4, 9, 14)
+    }
+    for i in 0..BLOCK_WORDS {
+        r.block[i] = s[i] + start[i]
+    }
+    r.counter = r.counter + 1
+    r.next = 0
+}
+
+pub fn Rng.next_u32(mut r: Rng) -> u32 {
+    if r.next >= BLOCK_WORDS { refill(mut r) }
+    let word = r.block[r.next]
+    r.next += 1
+    word
+}
+
+pub fn Rng.next_u64(mut r: Rng) -> u64 {
+    let lo = r.next_u32().to_u64()
+    let hi = r.next_u32().to_u64()
+    lo | (hi << 32)
+}
+
+/// `random::<u16>()`: the low half of one word.
+pub fn Rng.next_u16(mut r: Rng) -> u16 { r.next_u32().to_u16() }
+
+/// `random::<bool>()`: the sign bit of one word.
+pub fn Rng.flip(mut r: Rng) -> bool { (r.next_u32() >> 31) == 1 }
+
+/// `random::<f32>()`: 24 random bits in `[0, 1)`.
+pub fn Rng.unit(mut r: Rng) -> f32 { (r.next_u32() >> 8).to_f32() * 5.9604645e-8 }
+
+/// `random::<f64>()`: 53 random bits in `[0, 1)`.
+pub fn Rng.unit_f64(mut r: Rng) -> f64 { (r.next_u64() >> 11).to_f64() * 1.1102230246251565e-16 }
+
+/// `random_bool(p)`: true with probability `p`. Always draws, except when `p` is 1.
+pub fn Rng.chance(mut r: Rng, p: f64) -> bool requires p >= 0.0 && p <= 1.0 {
+    if p == 1.0 { return true }
+    let limit = (p * TWO_POW_64).to_u64()
+    r.next_u64() < limit
+}
+
+/// A draw from `0..span` for a non-zero 32-bit span, as `random_range` makes it.
+priv fn below_u32(mut r: Rng, span: u32) -> u32 {
+    let wide = r.next_u32().to_u64() * span.to_u64()
+    let high = (wide >> 32).to_u32()
+    let low = wide & 0xFFFF_FFFF
+    if low > 0x1_0000_0000u64 - span.to_u64() {
+        let again = (r.next_u32().to_u64() * span.to_u64()) >> 32
+        if low + again > 0xFFFF_FFFF { return high + 1 }
+    }
+    high
+}
+
+/// The high and low halves of a 64 by 64 bit product.
+@overflow(wrap)
+priv fn wide_mul(a: u64, b: u64) -> (u64, u64) {
+    let a_lo = a & 0xFFFF_FFFF
+    let a_hi = a >> 32
+    let b_lo = b & 0xFFFF_FFFF
+    let b_hi = b >> 32
+    let ll = a_lo * b_lo
+    let lh = a_lo * b_hi
+    let hl = a_hi * b_lo
+    let mid = (ll >> 32) + (lh & 0xFFFF_FFFF) + (hl & 0xFFFF_FFFF)
+    (a_hi * b_hi + (lh >> 32) + (hl >> 32) + (mid >> 32), a * b)
+}
+
+priv fn below_u64(mut r: Rng, span: u64) -> u64 {
+    let first = wide_mul(r.next_u64(), span)
+    if first.1 > std.u64.MAX - span + 1 {
+        let again = wide_mul(r.next_u64(), span)
+        if first.1 > std.u64.MAX - again.0 { return first.0 + 1 }
+    }
+    first.0
+}
+
+/// A number from `low` to `high`, both included. Draws 32-bit words.
+pub fn Rng.pick_u32(mut r: Rng, low: u32, high: u32) -> u32 requires low <= high {
+    if low == 0 && high == std.u32.MAX { return r.next_u32() }
+    low + below_u32(mut r, high - low + 1)
+}
+
+/// A number from `low` to `high`, both included. Draws 32-bit words.
+pub fn Rng.pick_u16(mut r: Rng, low: u16, high: u16) -> u16 requires low <= high {
+    r.pick_u32(low.to_u32(), high.to_u32()).to_u16()
+}
+
+/// A number from `low` to `high`, both included: bounds that fit 32 bits draw 32-bit words.
+pub fn Rng.pick(mut r: Rng, low: u64, high: u64) -> u64 requires low <= high {
+    if high <= std.u32.MAX.to_u64() {
+        r.pick_u32(low.to_u32(), high.to_u32()).to_u64()
+    } else {
+        r.pick_u64(low, high)
+    }
+}
+
+/// A number from `low` to `high`, both included. Always draws 64 bits at a time.
+pub fn Rng.pick_u64(mut r: Rng, low: u64, high: u64) -> u64 requires low <= high {
+    if low == 0 && high == std.u64.MAX { return r.next_u64() }
+    low + below_u64(mut r, high - low + 1)
+}
+
+/// A number from `low` to `high`, both included. Draws 32-bit words.
+pub fn Rng.pick_i32(mut r: Rng, low: i32, high: i32) -> i32 requires low <= high {
+    let span = high.to_i64() - low.to_i64() + 1
+    if span > 0xFFFF_FFFF { return r.next_u32().to_i32() }
+    (low.to_i64() + below_u32(mut r, span.to_u32()).to_i64()).to_i32()
+}
+
+/// A number from `low` up to, but not, `high`.
+pub fn Rng.span(mut r: Rng, low: f32, high: f32) -> f32 requires low <= high {
+    let unit = (r.next_u32() >> 9).to_f32() * 1.1920929e-7
+    unit * (high - low) + low
+}
+
+/// A number from `low` up to, but not, `high`.
+pub fn Rng.span_f64(mut r: Rng, low: f64, high: f64) -> f64 requires low <= high {
+    let unit = (r.next_u64() >> 12).to_f64() * 2.220446049250313e-16
+    unit * (high - low) + low
+}
+
+/// How many 32-bit words have been drawn, for comparing two runs.
+pub fn Rng.drawn(r: Rng) -> u64 { r.counter * BLOCK_WORDS + r.next - BLOCK_WORDS }

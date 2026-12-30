@@ -1,0 +1,19 @@
+namespace weathrz.animation
+
+test "reading pictures strips credits and indents and splits at the divider" {
+    let pictures = parse_pictures("# credit\n   ab\n    c  \n%\n\n x\n")
+    assert pictures == [["ab", " c"], ["x"]]
+}
+
+test "poses keep their inner blank rows and share one indent" {
+    assert parse_frames("# credit\n   ab\n\n---\n\n    c\n") == [["ab", ""], ["", " c"]]
+    assert parse_frames("\n x\n\n---\n\n y\n\n") == [["x"], ["y"]]
+}
+
+test "drawn cells carry their mask letters" {
+    assert art_cells(["a b", " c"], ["r"]) == [
+        ArtCell { dx: 0, dy: 0, ch: 'a', letter: 'r' },
+        ArtCell { dx: 2, dy: 0, ch: 'b', letter: ' ' },
+        ArtCell { dx: 1, dy: 1, ch: 'c', letter: ' ' },
+    ]
+}

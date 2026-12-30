@@ -1,0 +1,108 @@
+/// Asks whether to switch when the user's IP address is far from the configured place.
+namespace weathrz.location_check
+
+const MISMATCH_KM: f64 = 100.0
+const PROMPT_NS: u64 = 30_000_000_000
+const MS_NS: u64 = 1_000_000
+const EARTH_RADIUS_KM: f64 = 6371.0088
+const ENTER: u32 = 13
+
+@derive(Copy, Eq, Show)
+pub enum Choice { Config, Ip, Quit }
+
+@derive(Eq)
+pub struct LocationPrompt {
+    pub ip: weathrz.geolocation.GeoLocation
+    pub km: f64
+    config_label: str
+    shown_at: u64
+}
+
+/// The prompt to show, when `ip` is far enough from the configured place.
+pub fn LocationPrompt.evaluate(
+    config: (f64, f64), config_label: str, ip: weathrz.geolocation.GeoLocation, now_ns: u64,
+) -> Option<LocationPrompt> {
+    let km = mismatch_km(config, (ip.latitude, ip.longitude))?
+    .Some(LocationPrompt { ip: ip.clone(), km, config_label: config_label.clone(), shown_at: now_ns })
+}
+
+priv fn left_ns(p: LocationPrompt, now_ns: u64) -> u64 {
+    weathrz.util.less64(PROMPT_NS, weathrz.util.less64(now_ns, p.shown_at))
+}
+
+pub fn LocationPrompt.is_expired(p: LocationPrompt, now_ns: u64) -> bool { left_ns(p, now_ns) == 0 }
+
+pub fn LocationPrompt.text(p: LocationPrompt, now_ns: u64) -> str {
+    let seconds = (left_ns(p, now_ns) / MS_NS + 999) / 1000
+    let place = place_label(p.ip.city, p.ip.latitude, p.ip.longitude)
+    let config = p.config_label
+    "IP location: $place, ~${weathrz.util.fixed(p.km, 0)} km from $config · [i] use it · [c] keep $config · ${seconds}s"
+}
+
+/// The check for one run: silent until the lookup is answered with a far-away place.
+pub struct IpCheck {
+    priv config: (f64, f64)
+    priv config_label: str
+    priv prompt: Option<LocationPrompt>
+}
+
+pub fn IpCheck.new(config: (f64, f64), move config_label: str) -> IpCheck {
+    IpCheck { config, config_label, prompt: .None }
+}
+
+/// Takes in where the network says the user is.
+pub fn IpCheck.answered(mut c: IpCheck, ip: weathrz.geolocation.GeoLocation, now_ns: u64) {
+    c.prompt = LocationPrompt.evaluate(c.config, c.config_label, ip, now_ns)
+}
+
+/// Drops a prompt nobody answered in time.
+pub fn IpCheck.poll(mut c: IpCheck, now_ns: u64) {
+    let expired = match c.prompt { .Some(p) => p.is_expired(now_ns), .None => false }
+    if expired { c.prompt = .None }
+}
+
+/// The prompt line, while there is one.
+pub fn IpCheck.text(c: IpCheck, now_ns: u64) -> Option<str> {
+    match c.prompt { .Some(p) => .Some(p.text(now_ns)), .None => .None }
+}
+
+pub fn IpCheck.take_prompt(mut c: IpCheck) -> Option<LocationPrompt> {
+    std.mem.replace(mut c.prompt, .None)
+}
+
+pub fn IpCheck.dismiss(mut c: IpCheck) { c.prompt = .None }
+
+/// The distance over the ground between two `(latitude, longitude)` places.
+pub fn distance_km(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let degree = std.f64.PI / 180.0
+    let lat1 = a.0 * degree
+    let lat2 = b.0 * degree
+    let half_lat = ((lat2 - lat1) / 2.0).sin()
+    let half_lon = ((b.1 * degree - a.1 * degree) / 2.0).sin()
+    let h = half_lat * half_lat + lat1.cos() * lat2.cos() * (half_lon * half_lon)
+    2.0 * EARTH_RADIUS_KM * h.sqrt().asin()
+}
+
+/// How far apart two places are, when that is too far to be one metro area.
+pub fn mismatch_km(config: (f64, f64), ip: (f64, f64)) -> Option<f64> {
+    let km = distance_km(config, ip)
+    if km > MISMATCH_KM { .Some(km) } else { .None }
+}
+
+pub fn place_label(city: Option<str>, latitude: f64, longitude: f64) -> str {
+    match city {
+        .Some(name) => name.clone()
+        .None => "${weathrz.util.fixed(latitude, 4)}, ${weathrz.util.fixed(longitude, 4)}"
+    }
+}
+
+/// What a key means while the prompt is up.
+pub fn choice_for_key(code: u32, ctrl: bool) -> Option<Choice> {
+    if ctrl { return if code == 'c' || code == 'C' { .Some(.Quit) } else { .None } }
+    match code {
+        'c' | 'C' | ENTER | weathrz.term.ESCAPE => .Some(.Config)
+        'i' | 'I' => .Some(.Ip)
+        'q' | 'Q' => .Some(.Quit)
+        _ => .None
+    }
+}

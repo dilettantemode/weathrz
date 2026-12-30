@@ -1,0 +1,29 @@
+namespace weathrz.hide
+
+test "hides ambient systems and decorations" {
+    let (set, warnings) = HideSet.parse(["birds", " airplanes ", "mailbox", "pine_tree", "birds"])
+    assert warnings.is_empty()
+    assert set.hides_system("birds") && set.hides_system("airplanes") && !set.hides_system("stars")
+    assert set.systems.len() == 2
+    assert set.decorations == HiddenDecorations { mailbox: true, pine_tree: true }
+}
+
+test "the pond and the flower beds hide on their own" {
+    let (set, warnings) = HideSet.parse(["pond", "flowers"])
+    assert warnings.is_empty()
+    assert set.decorations.pond && set.decorations.flowers && !set.decorations.tree
+}
+
+test "the kite hides on its own" {
+    let (set, warnings) = HideSet.parse(["kite"])
+    assert warnings.is_empty()
+    assert set.hides_system("kite") && !set.hides_system("airplanes")
+}
+
+test "weather and the house cannot be hidden" {
+    let (set, warnings) = HideSet.parse(["rain", "fog", "house", "unicorn"])
+    assert set == HideSet {}
+    assert warnings.len() == 4
+    assert warnings[0].contains("'rain'")
+    assert warnings[3].contains("unknown element 'unicorn'")
+}

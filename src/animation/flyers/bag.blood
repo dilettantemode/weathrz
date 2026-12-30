@@ -1,0 +1,36 @@
+/// Draws ids in a shuffled order where each one comes up once before any comes up again.
+namespace weathrz.animation
+
+pub struct ShuffleBag {
+    priv queue: Vec<str>
+    priv last: str
+}
+
+pub fn ShuffleBag.new() -> ShuffleBag { ShuffleBag { queue: [], last: "" } }
+
+pub fn ShuffleBag.len(b: ShuffleBag) -> u64 { b.queue.len() }
+
+/// The next of `all` that is also in `ready`. The others keep their places in the queue.
+pub fn ShuffleBag.next(mut b: ShuffleBag, all: [str], ready: [str], mut rng: weathrz.rng.Rng) -> Option<str> {
+    if !b.queue.any({ id => weathrz.util.has(ready, id) }) { top_up_bag(mut b, all, mut rng) }
+    for i in 0..b.queue.len() {
+        if weathrz.util.has(ready, b.queue[i]) {
+            b.last = b.queue[i].clone()
+            return (try b.queue.remove(i)).ok()
+        }
+    }
+    .None
+}
+
+/// Shuffles in every id that is not waiting already, never starting with the last one drawn.
+priv fn top_up_bag(mut b: ShuffleBag, all: [str], mut rng: weathrz.rng.Rng) {
+    let missing: Vec<str> = []
+    for id in all { if !b.queue.contains(id) { missing.push(id.clone()) } }
+    let left = missing.len()
+    while left > 1 {
+        left -= 1
+        missing.swap(left, rng.pick(0, left))
+    }
+    if missing.len() > 1 && missing[0] == b.last { missing.swap(0, missing.len() - 1) }
+    b.queue.append_move(move missing)
+}

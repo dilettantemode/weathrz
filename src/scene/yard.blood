@@ -1,0 +1,105 @@
+/// The yard around the house: grass that leans in the gusts, the pond, the flower beds, the road.
+namespace weathrz.scene
+
+const STILL_KMH: f32 = 8.0
+const FLAT_KMH: f32 = 40.0
+const GUST_PERIOD: i64 = 24
+const WIDEST_GUST: i64 = 16
+const NARROWEST_GUST: i64 = 4
+const UPRIGHT_EVERY: i64 = 5
+const RIPPLE_FRAMES: u64 = 20
+const RING_FRAMES: u64 = 12
+const LILY_AT: u64 = 7
+const BLOOMS: [u32; 4] = ['@', '*', 'o', '&']
+const POND: [str; 3] = [" .-~~~~~~~-.", "(  ~   ~    )", " `-._____.-'"]
+
+@derive(Copy, Eq, Show)
+enum Part { Rim, Water, Lily, Ring, Bloom { index: u64 }, Stem }
+
+/// One cell of something in the yard, counted from its top left corner.
+@derive(Copy, Eq, Show)
+struct Bit { dx: i32, dy: i32, ch: u32, part: Part }
+
+/// A number that stays the same for one place and differs between places.
+@overflow(wrap)
+pub fn seed_for(latitude: f64, longitude: f64) -> u64 {
+    let mixed = (latitude * 1000.0).round().to_i64() * 31 + (longitude * 1000.0).round().to_i64()
+    (mixed.to_u64() * 0x9E37_79B9_7F4A_7C15).rotate_left(17)
+}
+
+priv fn gust_width(wind_kmh: f32) -> i64 {
+    if wind_kmh < STILL_KMH { return 0 }
+    if wind_kmh >= FLAT_KMH { return WIDEST_GUST }
+    let share = (wind_kmh - STILL_KMH) / (FLAT_KMH - STILL_KMH)
+    NARROWEST_GUST + (share * (WIDEST_GUST - NARROWEST_GUST).to_f32()).round().to_i64()
+}
+
+/// The blade of grass at column `x`: upright, or leaning downwind while a gust passes.
+priv fn grass(upright: u32, x: u16, yard: Yard) -> u32 {
+    let width = gust_width(yard.wind_kmh)
+    if width == 0 { return upright }
+    let westward = yard.toward_east < 0.0
+    let step = (yard.frame / 3).to_i64()
+    let phase = weathrz.util.mod_floor(x.to_i64() + (if westward { step } else { -step }), GUST_PERIOD)
+    if phase >= width || phase % UPRIGHT_EVERY == UPRIGHT_EVERY - 1 { return upright }
+    if westward { '\\' } else { '/' }
+}
+
+/// The column of the pond a raindrop is ringing now.
+@overflow(wrap)
+priv fn ring_at(yard: Yard) -> u64 { ((yard.frame / RING_FRAMES) * 7 + yard.seed) % 9 + 1 }
+
+priv fn pond(yard: Yard) -> Vec<Bit> {
+    let shift = yard.frame / RIPPLE_FRAMES % 4
+    let lily = yard.seed % 3 != 0
+    let ring = ring_at(yard)
+    let out: Vec<Bit> = []
+    for dy in 0..POND.len() {
+        let dx: u64 = 0
+        for rim: u32 in POND[dy].chars() {
+            let water = weathrz.util.less64(dx, 1)
+            let (ch, part): (u32, Part) = if dy != 1 || dx == 0 || dx == POND[dy].len() - 1 {
+                (rim, .Rim)
+            } else if lily && water == LILY_AT {
+                ('@', .Lily)
+            } else if yard.wet && water == ring {
+                ('o', .Ring)
+            } else {
+                (if (water + shift) % 4 == 1 { '~' } else { ' ' }, .Water)
+            }
+            if ch != ' ' || part is .Water { out.push(Bit { dx: dx.to_i32(), dy: dy.to_i32(), ch, part }) }
+            dx += 1
+        }
+    }
+    out
+}
+
+/// A row of `units` flowers whose blooms depend on the seed.
+priv fn bed(units: u64, seed: u64) -> Vec<Bit> {
+    let out: Vec<Bit> = []
+    for unit in 0..units {
+        let pick = seed.rotate_left(unit * 7).wrapping_add(unit)
+        let left = unit.to_i32() * 4
+        out.push(Bit { dx: left + 1, dy: 0, ch: BLOOMS[pick % 4], part: .Bloom(pick / 4) })
+        out.push(Bit { dx: left, dy: 1, ch: '\\', part: .Stem })
+        out.push(Bit { dx: left + 1, dy: 1, ch: '|', part: .Stem })
+        out.push(Bit { dx: left + 2, dy: 1, ch: '/', part: .Stem })
+        // Blanks, so no grass shows between the flowers.
+        out.push(Bit { dx: left, dy: 0, ch: ' ', part: .Stem })
+        out.push(Bit { dx: left + 2, dy: 0, ch: ' ', part: .Stem })
+        if unit + 1 < units {
+            out.push(Bit { dx: left + 3, dy: 0, ch: ' ', part: .Stem })
+            out.push(Bit { dx: left + 3, dy: 1, ch: ' ', part: .Stem })
+        }
+    }
+    out
+}
+
+/// What the road shows this many rows below the grass, where it runs.
+priv fn road_row(dy: u16) -> Option<u32> {
+    match dy {
+        1 | 2 | 3 => .Some(' ')
+        4 => .Some('=')
+        _ => .None
+    }
+}

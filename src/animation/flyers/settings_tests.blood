@@ -1,0 +1,80 @@
+namespace weathrz.animation
+
+priv fn read_sky(config: weathrz.config.SkyConfig) -> (FlyerSettings, Vec<str>) { FlyerSettings.from_config(config) }
+
+test "the gap takes a name or a number of seconds" {
+    assert FlightGap.parse("calm") == .Some(.Calm)
+    assert FlightGap.parse(" Normal ") == .Some(.Normal)
+    assert FlightGap.parse("busy") == .Some(.Busy)
+    assert FlightGap.parse("90") == .Some(.Seconds(90.0))
+    assert FlightGap.parse("2.5") == .Some(.Seconds(2.5))
+    for bad in ["0", "-5", "fast", "", "inf", "NaN"] { assert FlightGap.parse(bad) == .None }
+}
+
+test "gaps follow the presets" {
+    assert FlightGap.Calm.frames() == (3600, 5400)
+    assert FlightGap.Normal.frames() == (1200, 2400)
+    assert FlightGap.Busy.frames() == (600, 1200)
+    assert FlightGap.Seconds(60.0).frames() == (1350, 2250)
+}
+
+test "by default every aircraft flies, calmly, and one flight in twelve is a character" {
+    let (settings, warnings) = read_sky(weathrz.config.SkyConfig {})
+    assert settings == FlyerSettings.new()
+    assert warnings.is_empty()
+    assert !settings.aircraft.contains(WITCH_ID)
+    assert settings.characters == character_ids()
+    assert settings.specials == 12
+}
+
+test "typos in the aircraft warn and fall back" {
+    let (settings, warnings) = read_sky(weathrz.config.SkyConfig {
+        flyers: ["plane", " plane ", "jumbo", "witch"], every: .Some("sometimes"), banner: .Some("  Selamat pagi  "),
+    })
+    assert settings.aircraft == ["plane"]
+    assert settings.every == .Calm
+    assert settings.banner == .Some("Selamat pagi")
+    assert warnings.len() == 3
+    assert warnings[0].starts_with("sky.flyers: unknown flyer 'jumbo' ignored (known: ")
+    assert warnings[1].contains("'witch' only flies on Halloween nights")
+    assert warnings[2].starts_with("sky.every = \"sometimes\"")
+
+    let (fallback, more) = read_sky(weathrz.config.SkyConfig { flyers: ["jumbo"], banner: .Some(" ") })
+    assert fallback.aircraft == aircraft_ids()
+    assert fallback.banner == .None
+    assert more.any { warning => warning.contains("no known flyers listed") }
+}
+
+test "typos in the characters warn and fall back" {
+    let (settings, warnings) = read_sky(weathrz.config.SkyConfig {
+        characters: ["ufo", " ufo ", "griffin", "witch", "kite", "plane"], specials: .Some("7"),
+    })
+    assert settings.characters == ["ufo"]
+    assert settings.specials == 7
+    assert warnings.len() == 4
+    assert warnings[0].starts_with("sky.characters: unknown character 'griffin' ignored (known: ")
+    assert warnings[1].contains("'witch' only flies on Halloween nights")
+    assert warnings[2].contains("'kite' is not a flyer")
+    assert warnings[3].starts_with("sky.characters: unknown character 'plane'")
+
+    let (fallback, more) = read_sky(weathrz.config.SkyConfig { characters: ["griffin"], specials: .Some("0") })
+    assert fallback.characters == character_ids()
+    assert fallback.specials == 0
+    assert more.any { warning => warning.contains("no known characters listed") }
+}
+
+test "bad specials warn and use twelve" {
+    for bad in ["-1", "1001", "2.5", "often", ""] {
+        let (settings, warnings) = read_sky(weathrz.config.SkyConfig { specials: .Some(bad.clone()) })
+        assert settings.specials == 12
+        assert warnings == ["sky.specials = \"$bad\" is not a whole number from 0 to 1000; using 12"]
+    }
+    let (settings, _) = read_sky(weathrz.config.SkyConfig { specials: .Some(" 1000 ") })
+    assert settings.specials == 1000
+}
+
+test "characters are unknown in the aircraft list" {
+    let (settings, warnings) = read_sky(weathrz.config.SkyConfig { flyers: ["ufo"] })
+    assert settings.aircraft == aircraft_ids()
+    assert warnings[0].starts_with("sky.flyers: unknown flyer 'ufo'")
+}

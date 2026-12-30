@@ -1,0 +1,45 @@
+namespace weathrz.animation
+
+test "twelve draws nine to fifteen" {
+    let rng = weathrz.rng.Rng.from_seed(1)
+    let least = std.u32.MAX
+    let most: u32 = 0
+    for _ in 0..500u64 {
+        let drawn = draw_countdown(12, mut rng)
+        least = std.num.min(least, drawn)
+        most = std.num.max(most, drawn)
+    }
+    assert least == 9
+    assert most == 15
+    assert draw_countdown(1, mut rng) == 1
+}
+
+test "the nth flight is the character" {
+    let rng = weathrz.rng.Rng.from_seed(2)
+    let specials = Specials.new(12)
+    let flights: u64 = 1
+    while !specials.due(mut rng) {
+        specials.aircraft_flew()
+        flights += 1
+    }
+    assert flights >= 9 && flights <= 15
+    // It stays due until a character flies.
+    specials.aircraft_flew()
+    assert specials.due(mut rng)
+    specials.character_flew(mut rng)
+    assert !specials.due(mut rng)
+}
+
+test "one makes every flight a character and zero none" {
+    let rng = weathrz.rng.Rng.from_seed(3)
+    let every = Specials.new(1)
+    for _ in 0..5u64 {
+        assert every.due(mut rng)
+        every.character_flew(mut rng)
+    }
+    let never = Specials.new(0)
+    for _ in 0..50u64 {
+        assert !never.due(mut rng)
+        never.aircraft_flew()
+    }
+}

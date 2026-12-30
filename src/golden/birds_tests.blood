@@ -1,0 +1,5 @@
+namespace weathrz.golden.birds
+
+test "the birds fly as recorded" {
+    assert weathrz.golden.changed("birds") { _, _ => weathrz.animation.Birds.new() } == []
+}

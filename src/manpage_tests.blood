@@ -1,0 +1,14 @@
+namespace weathrz.manpage
+
+test "the page covers the options, the credits and the conditions" {
+    let page = text()
+    assert page.starts_with(".TH weathrz 1 \"\" \"weathrz ${weathrz.VERSION}\"\n.SH NAME\n")
+    assert page.contains(".TP\n\\fB\\-s, \\-\\-simulate <CONDITION>\\fR\nSimulate weather condition")
+    assert page.contains(".TP\n\\fB\\-V, \\-\\-version\\fR\nPrint version\n")
+    assert page.contains("OpenStreetMap contributors")
+    assert page.contains("thunderstorm\\-hail  \\- Thunderstorm with hail")
+}
+
+test "a line cannot be taken for a command" {
+    assert roff(".TH x\n'y\\z") == "\\&.TH x\n\\&'y\\ez"
+}

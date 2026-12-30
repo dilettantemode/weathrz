@@ -1,0 +1,85 @@
+name: Release
+
+# A tag such as v2.0.0 builds the archives that `weathrz --self-update` looks for (their names are
+# in src/update_check.blood) and publishes them with their checksums.
+on:
+  push:
+    tags: [ "v*" ]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build ${{ matrix.platform }}
+    needs: ci
+    runs-on: ${{ matrix.runner }}
+    # The Linux archive is built on an older system and without packed relocations, so that it
+    # runs with glibc 2.34 and newer.
+    container: ${{ matrix.container }}
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        include:
+          - platform: linux-x86_64
+            runner: ubuntu-24.04
+            container: debian:12-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
+          - platform: macos-aarch64
+            runner: macos-15
+            container: ""
+    env:
+      BLOOD_NO_RELR: "1"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install the build tools
+        if: runner.os == 'Linux'
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates clang-16 curl git
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-blood
+
+      - name: Build
+        run: blood build weathrz.main --release -o weathrz
+
+      - name: The tag matches the version
+        run: |
+          version=$(./weathrz --version | sed -n '1s/^weathrz //p')
+          [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME, program $version" >&2; exit 1; }
+
+      - name: Pack
+        run: tar -czf "weathrz-${GITHUB_REF_NAME#v}-${{ matrix.platform }}.tar.gz" weathrz LICENSE README.md
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: ${{ matrix.platform }}
+          path: weathrz-*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          merge-multiple: true
+
+      - name: Checksums
+        run: sha256sum weathrz-*.tar.gz | tee SHA256SUMS
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes weathrz-*.tar.gz SHA256SUMS

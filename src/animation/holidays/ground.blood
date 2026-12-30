@@ -1,0 +1,110 @@
+/// Candles by the door, eggs in the grass and torches along the road.
+namespace weathrz.animation
+
+pub const GROUND_ID: str = "holiday_ground"
+
+const CANDLE: str = " )\n(_)\n|`|\n|_|"
+const CANDLE_MASK: str = " y\nfff\nfff\nfff"
+const CANDLE_FLAMES: [u32; 2] = [')', '(']
+const TORCH_FLAMES: [u32; 3] = [',', '\'', '*']
+const TORCH_LETTERS: [u32; 3] = ['r', 'o', 'y']
+/// Each egg's distance from the door, and its colour.
+const EGGS: [(i32, u32); 3] = [(-12, 'm'), (9, 'c'), (14, 'y')]
+const TORCH_SPACING: i32 = 8
+const FLAME_FLICKER_FRAMES: u64 = 6
+
+/// What stands in the yard.
+@derive(Copy, Eq, Show)
+struct GroundPieces { candles: bool = false, eggs: bool = false, torches: bool = false }
+
+priv fn on_the_eve(events: weathrz.events.ActiveEvents, look: weathrz.events.Look) -> bool {
+    match events.since_start_of(look) { .Some(since) => since < EVE_MS, .None => false }
+}
+
+priv fn ground_pieces(events: weathrz.events.ActiveEvents, is_day: bool, wet: bool) -> GroundPieces {
+    GroundPieces {
+        candles: events.has(.Waisak) || events.has(.Candles) || events.has(.Diwali),
+        eggs: events.has(.Easter),
+        torches: !is_day && !wet && (on_the_eve(events, .Takbiran) || on_the_eve(events, .Torches)),
+    }
+}
+
+priv fn pieces_now(ctx: FrameContext) -> GroundPieces {
+    ground_pieces(ctx.events, ctx.conditions.sun.is_day, rain_or_snow_falls(ctx.conditions))
+}
+
+/// Which of its `choices` the flame at `index` shows; neighbours are out of step.
+priv fn flame_step(frame: u64, index: u64, choices: u64) -> u64 { (frame / FLAME_FLICKER_FRAMES + index * 5) % choices }
+
+priv fn push_candles(mut out: Vec<Placed>, candle: [HolidayCell], door: weathrz.scene.DoorAnchor, size: Size, frame: u64) {
+    let door_x = door.x.to_i32()
+    let top = door.ground_y.to_i32() - 2
+    let sides: [i32; 2] = [door_x - 5, door_x + door.width.to_i32() + 2]
+    for index in 0..sides.len() {
+        let flame = CANDLE_FLAMES[flame_step(frame, index, CANDLE_FLAMES.len())]
+        for cell in candle {
+            let lit = HolidayCell { ch: if cell.dy == 0 { flame } else { cell.ch }, ..cell }
+            push_cell(mut out, lit, sides[index], top, size)
+        }
+    }
+}
+
+priv fn push_eggs(mut out: Vec<Placed>, door: weathrz.scene.DoorAnchor, size: Size) {
+    let ground = door.ground_y.to_i32()
+    for (offset, letter) in EGGS {
+        let x = door.x.to_i32() + offset
+        push_placed(mut out, x, ground, '(', letter, size)
+        push_placed(mut out, x + 1, ground, ')', letter, size)
+    }
+}
+
+/// A row of torches with a gap where the path from the door crosses it.
+priv fn push_torches(mut out: Vec<Placed>, door: weathrz.scene.DoorAnchor, size: Size, frame: u64) {
+    let ground = door.ground_y.to_i32()
+    let path_from = door.x.to_i32() - 1
+    let path_to = door.x.to_i32() + door.width.to_i32()
+    let index: u64 = 0
+    let x = TORCH_SPACING / 2
+    while x < size.width.to_i32() {
+        if x < path_from || x > path_to {
+            let flame = TORCH_FLAMES[flame_step(frame, index, TORCH_FLAMES.len())]
+            let letter = TORCH_LETTERS[flame_step(frame + 3, index * 2, TORCH_LETTERS.len())]
+            push_placed(mut out, x, ground - 1, flame, letter, size)
+            push_placed(mut out, x, ground, '|', 'n', size)
+            index += 1
+        }
+        x += TORCH_SPACING
+    }
+}
+
+priv fn placed_ground(
+    pieces: GroundPieces, candle: [HolidayCell], door: weathrz.scene.DoorAnchor, size: Size, frame: u64,
+) -> Vec<Placed> {
+    let out: Vec<Placed> = []
+    if pieces.candles { push_candles(mut out, candle, door, size, frame) }
+    if pieces.eggs { push_eggs(mut out, door, size) }
+    if pieces.torches { push_torches(mut out, door, size, frame) }
+    out
+}
+
+pub struct HolidayGround {
+    priv candle: Vec<HolidayCell>
+    priv frame: u64
+}
+
+pub fn HolidayGround.new() -> HolidayGround { HolidayGround { candle: holiday_cells(CANDLE, CANDLE_MASK), frame: 0 } }
+
+pub impl System for HolidayGround {
+    fn id(s: Self) -> str { GROUND_ID }
+
+    fn layer(s: Self) -> RenderLayer { .PostScene }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool { ctx.door.is_some() && pieces_now(ctx) != GroundPieces {} }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) { s.frame += 1 }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        let .Some(door) = ctx.door else { return }
+        draw_placed(mut r, placed_ground(pieces_now(ctx), s.candle, door, ctx.size, s.frame), ctx.colors.palette)
+    }
+}

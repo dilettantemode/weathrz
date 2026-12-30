@@ -1,0 +1,111 @@
+namespace weathrz.places
+
+const BANDUNG: str = "{\"name\":\"Bandung\",\"latitude\":-6.9175,\"longitude\":107.6191,\"admin1\":\"West Java\",\"country_code\":\"ID\",\"country\":\"Indonesia\",\"population\":1699719}"
+
+priv fn somewhere(name: str, admin1: str, code: str) -> Place {
+    Place {
+        name: name.clone(), latitude: -6.6, longitude: 106.8,
+        admin1: .Some(admin1.clone()), country_code: .Some(code.clone()),
+    }
+}
+
+test "queries split an area or a country code" {
+    assert parse_query("Bandung") == Query { name: "Bandung", country_code: .None, area: .None }
+    assert parse_query("Bandung, id") == Query { name: "Bandung", country_code: .Some("ID"), area: .None }
+    assert parse_query("Bandung, Jawa Barat") == Query { name: "Bandung", country_code: .None, area: .Some("Jawa Barat") }
+    assert parse_query("Bandung, Jawa Barat, ID")
+        == Query { name: "Bandung", country_code: .Some("ID"), area: .Some("Jawa Barat") }
+    assert parse_query(" , ").name == ""
+}
+
+test "coordinates pass straight through" {
+    assert parse_coordinates("-6.9175, 107.6191") == .Some((-6.9175, 107.6191))
+    assert parse_coordinates("Bandung") is .None
+    assert parse_coordinates("95, 10") is .None
+    assert parse_coordinates("nan, 10") is .None
+    assert parse_coordinates("1, 2, 3") is .None
+}
+
+test "narrowing keeps the matching area and country" {
+    let places = [
+        somewhere("Bandung", "Banten", "ID"), somewhere("Bandung", "West Java", "ID"), somewhere("Bandung", "Somewhere", "PH"),
+    ]
+    let java = narrow(parse_query("Bandung, west java"), places)
+    assert java.len() == 1
+    assert java[0].admin1 == .Some("West Java")
+    assert narrow(parse_query("Bandung, PH"), places).len() == 1
+    assert narrow(parse_query("Bandung"), places).len() == 3
+}
+
+test "the search address escapes the name" {
+    assert search_url(parse_query("São Paulo, BR"), "pt")
+        == "https://geocoding-api.open-meteo.com/v1/search?name=S%C3%A3o+Paulo&count=10&language=pt&format=json&countryCode=BR"
+    assert !search_url(parse_query("A&b=c"), "en").contains("&b=c")
+}
+
+test "a local language match shows its English name" {
+    let shown = in_english([somewhere("Kota Bandung", "Jawa Barat", "ID")], [somewhere("Bandung", "West Java", "ID")])
+    assert shown[0].name == "Bandung"
+    assert shown[0].admin1 == .Some("West Java")
+}
+
+test "each country has a language for the second try" {
+    assert language_for("ID") == "id"
+    assert language_for("jp") == "ja"
+    assert language_for("NO") == "no"
+}
+
+test "cache keys do not collide on accents or scripts" {
+    assert cache_key("Bühl") != cache_key("Böhl")
+    assert cache_key("東京") != cache_key("大阪")
+    assert cache_key(" Bandung ") == cache_key("bandung")
+    // The published FNV-1a value for "a": the file names must not change between versions.
+    assert cache_key("A") == "af63dc4c8601ec8c"
+}
+
+test "search results parse with missing fields" {
+    let reply = std.json.decode<SearchReply>("{\"results\":[$BANDUNG]}")?
+    assert reply.results[0].describe() == "Bandung  West Java, Indonesia  (-6.9175, 107.6191)"
+    assert std.json.decode<SearchReply>("{\"generationtime_ms\":0.5}")?.results.is_empty()
+}
+
+test "an area with a local name is found in the country's language" {
+    let local = "{\"results\":[${BANDUNG.replace("West Java", "Jawa Barat").replace("\"Bandung\"", "\"Kota Bandung\"")}]}"
+    let replies: Vec<(str, u64, str)> = [("language=en", 200, "{\"results\":[$BANDUNG]}"), ("language=id", 200, local)]
+    provide { weathrz.http.Http.Canned(move replies) } {
+        let found = search("Bandung, Jawa Barat")?
+        assert found.len() == 1
+        assert found[0].describe() == "Bandung  West Java, Indonesia  (-6.9175, 107.6191)"
+        assert search("Bandung, Nowhere")?.is_empty()
+        assert search(" ")?.is_empty()
+    }
+}
+
+test "a name is resolved once and then remembered" {
+    provide { std.sys.MemFs(), std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/u")
+        provide { weathrz.http.Http.Canned([("/search", 200, "{\"results\":[$BANDUNG]}")]) } {
+            let .Ok(place) = resolve("Bandung") else { fail std.NotFound {} }
+            assert place.latitude == -6.9175 && place.population == .Some(1_699_719)
+        }
+        assert std.sys.Fs.read_text("/home/u/.cache/weathrz/place_${cache_key("bandung")}.json")?
+            == "{\"query\":\"bandung\",\"place\":{\"name\":\"Bandung\",\"latitude\":-6.9175,\"longitude\":107.6191,\"admin1\":\"West Java\",\"admin2\":null,\"country_code\":\"ID\",\"country\":\"Indonesia\",\"population\":1699719}}"
+        provide { weathrz.http.Http.Canned([]) } {
+            assert resolve(" BANDUNG") is .Ok(_)
+            assert resolve("Paris") == .Err("could not look up 'Paris': cannot reach geolocation service")
+            assert resolve("-6.9175, 107.6191") == .Ok(Place { name: "-6.9175, 107.6191", latitude: -6.9175, longitude: 107.6191 })
+        }
+        provide { weathrz.http.Http.Canned([("/search", 200, "{}")]) } {
+            assert resolve("Xyzzy") == .Err("no place called 'Xyzzy' (weathrz --locate \"Xyzzy\" lists matches)")
+        }
+    }
+}
+
+@tag("live")
+@skip("needs the network")
+test "the place search answers in the shape this reads" {
+    provide { std.sys.Host, weathrz.http.Http.Curl } {
+        let found = search("Greenwich, GB")?
+        assert !found.is_empty() && found[0].country_code == .Some("GB")
+    }
+}

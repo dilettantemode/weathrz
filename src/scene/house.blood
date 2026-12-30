@@ -1,0 +1,147 @@
+/// The house in the middle of the scene, and where its parts are.
+namespace weathrz.scene
+
+pub const HOUSE_WIDTH: u16 = 64
+pub const HOUSE_HEIGHT: u16 = 10
+pub const CHIMNEY_X_OFFSET: u16 = 12
+pub const DOOR_X_OFFSET: u16 = 16
+pub const DOOR_WIDTH: u16 = 4
+/// The row of the art where the roof ends.
+pub const EAVE_ROW: u16 = 4
+
+const VERANDA_ROW: u64 = 7
+const BASE_ROW: u64 = 8
+const PATH_ROW: u64 = 9
+const VERANDA_FROM: u64 = 28
+/// The last column of the walls; the veranda right of it lets the sky through.
+const WALL_RIGHT: u64 = 29
+const WINDOW_GLOW: weathrz.render.Color = weathrz.render.Color.Rgb { r: 64, g: 48, b: 24 }
+const DAY_WALL: weathrz.render.Rgb = weathrz.render.Rgb { r: 20, g: 22, b: 32 }
+const NIGHT_WALL: weathrz.render.Rgb = weathrz.render.Rgb { r: 6, g: 7, b: 12 }
+const WALL_SHARE: f32 = 0.55
+
+struct HouseRow { cells: Vec<u32>, solid: Vec<u64> }
+
+struct House { rows: Vec<HouseRow> }
+
+priv fn art_rows(art: str) -> Vec<Vec<u32>> { art.lines().map { line => weathrz.util.chars(line) } }
+
+fn House.new() -> House {
+    let rows: Vec<HouseRow> = []
+    for cells in art_rows(weathrz.assets.SCENE_HOUSE) {
+        rows.push(HouseRow { solid: solid_columns(rows.len(), cells), cells: cells.clone() })
+    }
+    House { rows }
+}
+
+/// How far below the chimney top the roof starts in each column, where there is one.
+pub fn house_roof_rows() -> Vec<Option<u16>> {
+    let rows = art_rows(weathrz.assets.SCENE_HOUSE)
+    let out: Vec<Option<u16>> = []
+    for column in 0..HOUSE_WIDTH.to_u64() {
+        let top: Option<u16> = .None
+        for row in 0..=EAVE_ROW.to_u64() {
+            if column < rows[row].len() && rows[row][column] != ' ' {
+                top = .Some(row.to_u16())
+                break
+            }
+        }
+        out.push(top)
+    }
+    out
+}
+
+/// Where a string of lights hangs on a house at `x`, `y`: along the eave, then the veranda.
+pub fn house_light_spots(x: u16, y: u16) -> Vec<Point> {
+    let rows = art_rows(weathrz.assets.SCENE_HOUSE)
+    let spots: Vec<Point> = []
+    let (left, _) = ink_span(rows[EAVE_ROW.to_u64()])
+    for column in left..rows[EAVE_ROW.to_u64()].len() {
+        if rows[EAVE_ROW.to_u64()][column] == '~' && (column - left) % 2 == 0 {
+            spots.push(Point { x: x + column.to_u16(), y: y + EAVE_ROW })
+        }
+    }
+    for column in VERANDA_FROM + 1..rows[VERANDA_ROW].len() {
+        if rows[VERANDA_ROW][column] == '.' {
+            spots.push(Point { x: x + column.to_u16(), y: y + VERANDA_ROW.to_u16() })
+        }
+    }
+    spots
+}
+
+/// The first and last column with something in it, or 0 and 0 for a blank row.
+priv fn ink_span(cells: [u32]) -> (u64, u64) {
+    let first: Option<u64> = .None
+    let last: u64 = 0
+    for column in 0..cells.len() {
+        if cells[column] == ' ' { continue }
+        if first is .None { first = .Some(column) }
+        last = column
+    }
+    (first ?? 0, last)
+}
+
+/// The columns no sky shows through: everything between the walls, and any post outside them.
+priv fn solid_columns(row: u64, cells: [u32]) -> Vec<u64> {
+    let (first, last) = ink_span(cells)
+    let filled_to = match row {
+        0 => 0
+        _ if row > EAVE_ROW.to_u64() && row <= BASE_ROW => std.num.min(last, WALL_RIGHT)
+        _ => last
+    }
+    let out: Vec<u64> = []
+    for column in 0..cells.len() {
+        if cells[column] != ' ' || (column >= first && column <= filled_to) { out.push(column) }
+    }
+    out
+}
+
+/// The colour of the wall under this sky; nothing when no sky is painted.
+priv fn wall_under(sky: Option<weathrz.render.Color>) -> Option<weathrz.render.Color> {
+    let from = exact_rgb(sky?)?
+    let day = std.num.min(lightness(from) / DARK_SKY, 1.0)
+    let toward = weathrz.render.Rgb {
+        r: between(NIGHT_WALL.r, DAY_WALL.r, day),
+        g: between(NIGHT_WALL.g, DAY_WALL.g, day),
+        b: between(NIGHT_WALL.b, DAY_WALL.b, day),
+    }
+    .Some(weathrz.render.mix(from, toward, WALL_SHARE))
+}
+
+priv fn between(night: u8, day: u8, share: f32) -> u8 {
+    (night.to_f32() + (day.to_f32() - night.to_f32()) * share).to_u8()
+}
+
+priv fn house_color(row: u64, ch: u32, colors: weathrz.theme.ElementColors) -> weathrz.render.Color {
+    if row <= EAVE_ROW.to_u64() { return colors.roof }
+    if row == PATH_ROW {
+        return match ch { '^' => colors.grass, '=' => colors.trim, _ => colors.path }
+    }
+    match ch {
+        '[' | ']' => if row < BASE_ROW { colors.window } else { colors.wood }
+        '|' => if row < BASE_ROW { colors.wood } else { colors.trim }
+        '(' | ')' => colors.door
+        '=' => colors.trim
+        _ => colors.wood
+    }
+}
+
+fn House.render(h: House, mut r: weathrz.render.Renderer, x: u16, y: u16, ctx: SceneContext) {
+    for i in 0..h.rows.len() {
+        let row = y + i.to_u16()
+        let wall = wall_under(r.sky_row(row))
+        for column in h.rows[i].solid {
+            r.mark_solid(x + column.to_u16(), row)
+            if wall is .Some(color) { r.set_background(x + column.to_u16(), row, color) }
+        }
+        for column in 0..h.rows[i].cells.len() {
+            let ch = h.rows[i].cells[column]
+            if ch == ' ' { continue }
+            let at = x + column.to_u16()
+            r.render_char(at, row, ch, house_color(i, ch, ctx.colors))
+            if ctx.glow_windows && i < BASE_ROW && (ch == '[' || ch == ']') {
+                r.set_background(at, row, WINDOW_GLOW)
+            }
+        }
+    }
+}

@@ -1,0 +1,110 @@
+/// The sun, on its way across the sky, and the arc that the moon follows too.
+namespace weathrz.animation
+
+const SUN_TURN_NS: u64 = 500_000_000
+const SUN_ROWS: u16 = 9
+const SIDE_MARGIN: u16 = 1
+const ROOF_GAP: u16 = 2
+const HIGH_DEG: f64 = 45.0
+const CLEAR_DEG: f64 = 20.0
+const HIGH_SHARE: f64 = 0.75
+const CLEAR_SHARE: f64 = 0.35
+
+pub struct Sun {
+    priv frames: Vec<Vec<str>>
+    priv width: u16
+    priv frame: u64
+    priv turned_ns: Option<u64>
+}
+
+pub fn Sun.new() -> Sun {
+    let frames: Vec<Vec<str>> = [weathrz.assets.SUN_0.lines(), weathrz.assets.SUN_1.lines()]
+    let width = widest_row(frames[0])
+    Sun { frames, width, frame: 0, turned_ns: .None }
+}
+
+priv fn widest_row(rows: [str]) -> u16 {
+    let widest: u64 = 0
+    for row in rows { widest = std.num.max(widest, row.len()) }
+    widest.to_u16()
+}
+
+pub impl System for Sun {
+    fn id(s: Self) -> str { "sun" }
+
+    fn layer(s: Self) -> RenderLayer { .Background }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool {
+        let sky = ctx.conditions
+        !sky.is_raining && !sky.is_thunderstorm && !sky.is_snowing
+    }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {
+        let turned = s.turned_ns ?? ctx.now_ns
+        let due = ctx.now_ns >= turned + SUN_TURN_NS
+        if due { s.frame = (s.frame + 1) % s.frames.len() }
+        s.turned_ns = .Some(if due { ctx.now_ns } else { turned })
+    }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        if !s.is_active(ctx) || !ctx.state.should_show_sun() { return }
+        let (x, y) = sun_spot(ctx.state.sun_sky, ctx.size.width, ctx.horizon_y, disc_ceiling(ctx.size.height), s.width)
+        let veiled = ctx.conditions.veils_the_sky()
+        let row = y
+        for line in s.frames[s.frame] {
+            let color = if veiled { r.veiled(row, ctx.colors.sun) } else { ctx.colors.sun }
+            let column = x
+            for ch: u32 in line.chars() {
+                if ch != ' ' { r.render_char(column, row, ch, color) }
+                column += 1
+            }
+            row += 1
+        }
+    }
+}
+
+/// The highest row the sun and moon reach.
+priv fn disc_ceiling(height: u16) -> u16 { if height > 20 { 3 } else { 2 } }
+
+/// The top left corner of the sun; without a known sky it stays in the middle.
+pub fn sun_spot(sky: Option<weathrz.astro.SunSky>, width: u16, horizon_y: u16, top: u16, art_width: u16) -> (u16, u16) {
+    let centred = (weathrz.util.less16(width, art_width) / 2, top)
+    let .Some(sun) = sky else { return centred }
+    let .Some(progress) = sun.day_progress else { return centred }
+    arc_spot(progress, sun.elevation_deg, sun.noon_elevation_deg, width, horizon_y, top, art_width, SUN_ROWS)
+}
+
+/// The top left corner of a disc that rises on the left and sets on the right.
+pub fn arc_spot(
+    progress: f64, elevation_deg: f64, peak_deg: f64,
+    width: u16, horizon_y: u16, top: u16, art_width: u16, art_height: u16,
+) -> (u16, u16) {
+    let taken = art_width + 2 * SIDE_MARGIN
+    let x = if width >= taken {
+        SIDE_MARGIN + (progress.clamp(0.0, 1.0) * (width - taken).to_f64()).round().to_u16()
+    } else {
+        0
+    }
+    (x, disc_top(elevation_deg, peak_deg, horizon_y, top, art_height))
+}
+
+/// High discs sit at `top`, middling ones clear the roof, low ones sink behind the ground line.
+priv fn disc_top(elevation_deg: f64, peak_deg: f64, horizon_y: u16, top: u16, art_height: u16) -> u16 {
+    let roof = weathrz.util.less16(horizon_y, weathrz.scene.HOUSE_HEIGHT)
+    let clear = std.num.max(weathrz.util.less16(roof, ROOF_GAP + art_height), top)
+    let low = std.num.max(weathrz.util.less16(horizon_y, art_height / 2), clear)
+    let peak = if peak_deg > 0.0 { peak_deg } else { HIGH_DEG }
+    let high_at = (peak * HIGH_SHARE).min(HIGH_DEG)
+    let clear_at = (peak * CLEAR_SHARE).min(CLEAR_DEG)
+    if elevation_deg >= high_at {
+        top
+    } else if elevation_deg >= clear_at {
+        row_between(clear, top, (elevation_deg - clear_at) / (high_at - clear_at))
+    } else {
+        row_between(low, clear, elevation_deg.max(0.0) / clear_at)
+    }
+}
+
+priv fn row_between(from: u16, to: u16, share: f64) -> u16 {
+    (from.to_f64() + (to.to_f64() - from.to_f64()) * share.clamp(0.0, 1.0)).round().to_u16()
+}

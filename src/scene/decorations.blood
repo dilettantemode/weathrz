@@ -1,0 +1,271 @@
+/// What stands around the house: the trees, the fence, the mailbox, the pond and the flower beds.
+namespace weathrz.scene
+
+const TREE_FROM_HOUSE: u16 = 20
+const MAILBOX_FROM_TREE: u16 = 10
+const FENCE_FROM_HOUSE: u16 = 2
+const SECOND_TREE_FROM_HOUSE: u16 = 18
+/// A pane no wider than this has no room for the second tree.
+const ONE_TREE_WIDTH: u16 = 120
+const POND_FROM_HOUSE: i32 = -27
+const POND_BELOW_GROUND: i32 = 2
+const BED_BELOW_GROUND: i32 = 1
+/// How far right of the house's corner each flower bed starts, and how many flowers it has.
+const BEDS: [(i32, u64); 2] = [(1, 3), (26, 4)]
+
+/// Palette letters for the Christmas baubles.
+const BAUBLES: [u32; 4] = ['r', 'y', 'b', 'm']
+
+const SKY_IN_CANOPY: f32 = 0.15
+/// The crown stays darker than the sky by at least this much.
+const SILHOUETTE: f32 = 0.7
+const LEAF_LIFT: f32 = 0.2
+const NIGHT_LIFT_SHARE: f32 = 0.6
+const SUNLIT: weathrz.render.Rgb = weathrz.render.Rgb { r: 255, g: 255, b: 200 }
+const BLACK: weathrz.render.Rgb = weathrz.render.Rgb { r: 0, g: 0, b: 0 }
+
+/// Where the yard's things go around the house.
+@derive(Copy)
+struct YardPlan { ground_y: u16, house_x: u16, width: u16 }
+
+@derive(Copy)
+struct TreeCell {
+    ch: u32
+    letter: u32
+    /// Inside the outline of a solid crown.
+    in_crown: bool
+}
+
+struct TreeRow {
+    cells: Vec<TreeCell>
+    /// The first and last column with something in it.
+    span: (u64, u64)
+    /// Part of a crown no sky shows through.
+    filled: bool
+    leafy: bool
+    sways: bool
+}
+
+/// A tree's art with its mask, read once.
+struct TreePicture {
+    rows: Vec<TreeRow>
+    width: u16
+    sway_rows: u64
+    leafless: bool
+}
+
+struct Decorations {
+    hidden: weathrz.hide.HiddenDecorations
+    trees: Vec<(Tree, TreePicture)>
+    fence: Vec<Vec<u32>>
+    mailbox: Vec<Vec<u32>>
+}
+
+fn Decorations.new(hidden: weathrz.hide.HiddenDecorations) -> Decorations {
+    let trees: Vec<(Tree, TreePicture)> = []
+    for entry in TREES { trees.push((entry.tree, TreePicture.read(entry))) }
+    Decorations {
+        hidden, trees,
+        fence: art_rows(weathrz.assets.SCENE_FENCE),
+        mailbox: art_rows(weathrz.assets.SCENE_MAILBOX),
+    }
+}
+
+fn TreePicture.read(tree: TreeArt) -> TreePicture {
+    let art = tree.art.lines()
+    let masks = art_rows(tree.mask)
+    let solid_crown = tree.mask.contains("#")
+    let leafless = !tree.mask.contains("l")
+    let rows: Vec<TreeRow> = []
+    let width: u64 = 0
+    for i in 0..art.len() {
+        let chars = weathrz.util.chars(art[i])
+        let span = ink_span(chars)
+        let crown = masks[i].contains(LEAVES_ON_CANOPY) || masks[i].contains(CANOPY)
+        let filled = solid_crown && crown
+        let cells: Vec<TreeCell> = []
+        for column in 0..std.num.min(chars.len(), masks[i].len()) {
+            let ch = chars[column]
+            let edge = column == span.0 || column == span.1
+            cells.push(TreeCell {
+                ch, letter: masks[i][column],
+                in_crown: filled && column >= span.0 && column <= span.1
+                    && !(edge && weathrz.animation.bare_edge(art, i, column, ch)),
+            })
+        }
+        rows.push(TreeRow {
+            cells: move cells, span, filled,
+            leafy: crown || masks[i].contains(LEAVES),
+            sways: leafless || !masks[i].contains(WOOD),
+        })
+        width = std.num.max(width, chars.len())
+    }
+    TreePicture { rows, width: width.to_u16(), sway_rows: tree.sway_rows, leafless }
+}
+
+fn Decorations.render(d: Decorations, mut r: weathrz.render.Renderer, plan: YardPlan, ctx: SceneContext) {
+    let tree_x = weathrz.util.less16(plan.house_x, TREE_FROM_HOUSE)
+    if !d.hidden.tree && tree_x > 0 { d.picture(ctx.garden.main).render(mut r, tree_x, plan.ground_y, ctx) }
+    let fence_x = plan.house_x + HOUSE_WIDTH + FENCE_FROM_HOUSE
+    if !d.hidden.fence && fence_x < plan.width { render_art(mut r, d.fence, fence_x, plan.ground_y, ctx.colors.fence) }
+    if !d.hidden.mailbox && tree_x >= MAILBOX_FROM_TREE {
+        render_art(mut r, d.mailbox, tree_x - MAILBOX_FROM_TREE, plan.ground_y, ctx.colors.mailbox)
+    }
+    if !d.hidden.pine_tree && plan.width > ONE_TREE_WIDTH {
+        let tree = d.picture(ctx.garden.second)
+        let x = plan.house_x + HOUSE_WIDTH + SECOND_TREE_FROM_HOUSE
+        if x + tree.width < plan.width { tree.render(mut r, x, plan.ground_y, ctx) }
+    }
+    if ctx.garden.yard.road { return }
+    let house_x = plan.house_x.to_i32()
+    let ground_y = plan.ground_y.to_i32()
+    let pond_x = house_x + POND_FROM_HOUSE
+    if !d.hidden.pond && pond_x >= 0 {
+        render_bits(mut r, pond(ctx.garden.yard), pond_x, ground_y + POND_BELOW_GROUND, plan.width, ctx.colors)
+    }
+    if d.hidden.flowers { return }
+    for (offset, units) in BEDS {
+        let flowers = bed(units, ctx.garden.yard.seed.rotate_left(offset.to_u64()))
+        render_bits(mut r, flowers, house_x + offset, ground_y + BED_BELOW_GROUND, plan.width, ctx.colors)
+    }
+}
+
+fn Decorations.picture(d: Decorations, tree: Tree) -> view TreePicture {
+    let at: u64 = 0
+    while d.trees[at].0 != tree { at += 1 }
+    d.trees[at].1
+}
+
+fn TreePicture.render(t: TreePicture, mut r: weathrz.render.Renderer, x: u16, ground_y: u16, ctx: SceneContext) {
+    let colors = ctx.colors
+    let top = ground_y.to_i32() - t.rows.len().to_i32()
+    let crown = crown_colors(darkest_sky(r, top, t.rows.len()), colors.tree)
+    // A branch in front of the moon is drawn in this ink.
+    let ink: weathrz.render.Color = if crown.0 != .Reset {
+        crown.0
+    } else if exact_rgb(colors.tree) is .Some(leaf) {
+        weathrz.render.mix(leaf, BLACK, 0.7)
+    } else {
+        .Reset
+    }
+    for i in 0..t.rows.len() {
+        let row_y = top + i.to_i32()
+        if row_y < 0 { continue }
+        let y = row_y.to_u16()
+        let row = t.rows[i]
+        let lean = if row.sways { row_lean(i, t.sway_rows, ctx.garden.sway) } else { 0 }
+        let left = x.to_i32() + lean.to_i32()
+        let (canopy, leaf) = if row.filled { crown } else { (weathrz.render.Color.Reset, colors.tree) }
+        if row.leafy {
+            if column_at(left, row.span.0.to_i32() - 1) is .Some(before) { r.clear_beside(before, y) }
+            if column_at(left, row.span.1.to_i32() + 1) is .Some(after) { r.clear_beside(after, y) }
+        }
+        for column in 0..row.cells.len() {
+            let cell = row.cells[column]
+            if cell.ch == ' ' && !cell.in_crown { continue }
+            let .Some(at) = column_at(left, column.to_i32()) else { continue }
+            if cell.ch == ' ' {
+                r.render_char_on(at, y, ' ', .Reset, canopy)
+            } else if t.bauble(i, column, cell.letter, ctx) is .Some(color) {
+                r.render_char_on(at, y, 'o', color, canopy)
+            } else {
+                let color = match cell.letter {
+                    LEAVES | LEAVES_ON_CANOPY => leaf
+                    WOOD => colors.wood
+                    _ => palette_color(cell.letter, colors, colors.tree)
+                }
+                if cell.in_crown {
+                    r.render_char_on(at, y, cell.ch, color, canopy)
+                } else {
+                    r.render_char_over_disc_in(at, y, cell.ch, color, .Some(ink))
+                }
+            }
+        }
+    }
+}
+
+priv fn palette_color(letter: u32, colors: weathrz.theme.ElementColors, otherwise: weathrz.render.Color) -> weathrz.render.Color {
+    weathrz.animation.mask_color(letter, colors.palette) ?? otherwise
+}
+
+priv fn column_at(left: i32, column: i32) -> Option<u16> {
+    let at = left + column
+    if at < 0 { .None } else { .Some(at.to_u16()) }
+}
+
+/// The Christmas bauble that hangs on this cell, if one does: among leaves, or on bare branches.
+priv fn TreePicture.bauble(
+    t: TreePicture, row: u64, column: u64, letter: u32, ctx: SceneContext,
+) -> Option<weathrz.render.Color> {
+    let phase = ctx.garden.ornaments?
+    let holds = letter == LEAVES || letter == LEAVES_ON_CANOPY || (t.leafless && letter == WOOD && row < t.sway_rows)
+    if !holds || (row * 7 + column * 3) % 11 != 0 { return .None }
+    .Some(palette_color(BAUBLES[(row + column + phase) % 4], ctx.colors, ctx.colors.tree))
+}
+
+priv fn darkest_sky(r: weathrz.render.Renderer, top: i32, rows: u64) -> Option<weathrz.render.Color> {
+    let darkest: Option<weathrz.render.Color> = .None
+    let lowest = std.f32.INFINITY
+    for i in 0..rows.to_i32() {
+        if top + i < 0 { continue }
+        if r.sky_row((top + i).to_u16()) is .Some(sky) {
+            let level = if exact_rgb(sky) is .Some(c) { lightness(c) } else { 0.0 }
+            if level < lowest {
+                darkest = .Some(sky)
+                lowest = level
+            }
+        }
+    }
+    darkest
+}
+
+/// What fills the crown behind its leaves, and the leaves on it. Without a painted sky it stays open.
+priv fn crown_colors(
+    sky: Option<weathrz.render.Color>, foliage: weathrz.render.Color,
+) -> (weathrz.render.Color, weathrz.render.Color) {
+    let .Some(behind) = exact_rgb(sky ?? .Reset) else { return (.Reset, foliage) }
+    let .Some(leaf) = exact_rgb(foliage) else { return (.Reset, foliage) }
+    let light = lightness(behind)
+    let night = light < DARK_SKY
+    let shadow = dimmed(leaf, if night { 0.25 } else { 0.4 })
+    let canopy = weathrz.render.mix(shadow, behind, SKY_IN_CANOPY)
+    if exact_rgb(canopy) is .Some(mixed) && lightness(mixed) > SILHOUETTE * light {
+        let dim = dimmed(mixed, SILHOUETTE * light / lightness(mixed))
+        canopy = .Rgb { r: dim.r, g: dim.g, b: dim.b }
+    }
+    (canopy, weathrz.render.mix(leaf, SUNLIT, if night { LEAF_LIFT * NIGHT_LIFT_SHARE } else { LEAF_LIFT }))
+}
+
+priv fn dimmed(c: weathrz.render.Rgb, share: f32) -> weathrz.render.Rgb {
+    weathrz.render.Rgb {
+        r: (c.r.to_f32() * share).to_u8(), g: (c.g.to_f32() * share).to_u8(), b: (c.b.to_f32() * share).to_u8(),
+    }
+}
+
+priv fn render_bits(
+    mut r: weathrz.render.Renderer, bits: [Bit], x: i32, y: i32, width: u16, colors: weathrz.theme.ElementColors,
+) {
+    for bit in bits {
+        let at = x + bit.dx
+        if at < 0 || at >= width.to_i32() { continue }
+        let color = match bit.part {
+            .Rim => colors.path
+            .Water => palette_color('b', colors, colors.path)
+            .Lily => palette_color('g', colors, colors.path)
+            .Ring => palette_color('c', colors, colors.path)
+            .Bloom(index) => colors.flowers[index % 4]
+            .Stem => colors.grass
+        }
+        r.render_char(at.to_u16(), (y + bit.dy).to_u16(), bit.ch, color)
+    }
+}
+
+/// Draws a picture standing on the ground.
+priv fn render_art(mut r: weathrz.render.Renderer, art: Vec<Vec<u32>>, x: u16, ground_y: u16, color: weathrz.render.Color) {
+    let y = weathrz.util.less16(ground_y, art.len().to_u16())
+    for row in 0..art.len() {
+        for column in 0..art[row].len() {
+            if art[row][column] != ' ' { r.render_char(x + column.to_u16(), y + row.to_u16(), art[row][column], color) }
+        }
+    }
+}

@@ -1,0 +1,30 @@
+namespace weathrz.render
+
+test "no colour support resets every colour" {
+    assert ColorSupport.None.adjust(.Red) == .Reset
+    assert ColorSupport.None.adjust(.Rgb { r: 255, g: 0, b: 0 }) == .Reset
+}
+
+test "sixteen colours take the nearest named one" {
+    let caps = ColorSupport.Basic
+    assert caps.adjust(.Red) == .Red
+    assert caps.adjust(.Rgb { r: 255, g: 0, b: 0 }) == .Red
+    assert caps.adjust(.Rgb { r: 30, g: 30, b: 46 }) == .Black
+    assert caps.adjust(.Rgb { r: 122, g: 162, b: 247 }) == .Blue
+}
+
+test "256 colours take the nearest cube or grey step" {
+    let caps = ColorSupport.Ansi256
+    assert caps.adjust(.Red) == .Red
+    assert caps.adjust(.Rgb { r: 255, g: 0, b: 0 }) == .Ansi(196)
+    assert nearest_256(Rgb { r: 128, g: 128, b: 128 }) == 244
+    assert nearest_256(Rgb { r: 0, g: 0, b: 0 }) == 16
+    assert nearest_256(Rgb { r: 255, g: 255, b: 255 }) == 231
+    assert nearest_256(Rgb { r: 122, g: 162, b: 247 }) == 111
+}
+
+test "true colour changes nothing" {
+    let red = Color.Rgb { r: 255, g: 0, b: 0 }
+    assert ColorSupport.TrueColor.adjust(.Red) == .Red
+    assert ColorSupport.TrueColor.adjust(red) == red
+}

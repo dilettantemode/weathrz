@@ -1,0 +1,206 @@
+/// The details card: everything the reading says, and the sky over the place.
+namespace weathrz.details
+
+const HOURS_SHOWN: u64 = 6
+const COMPASS: [str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+
+/// When the sun rises and sets at the place, on its own clock.
+@derive(Copy, Eq)
+pub struct SunTimes {
+    pub rise: weathrz.time.Tod
+    pub set: weathrz.time.Tod
+    pub daylight_minutes: i64
+}
+
+pub struct Facts {
+    pub weather: view weathrz.weather.WeatherData
+    pub units: weathrz.weather.WeatherUnits
+    pub aqi: Option<u16>
+    pub sun: Option<weathrz.astro.SunSky>
+    pub sun_times: Option<SunTimes>
+    pub moon_phase: Option<f64>
+    pub now: weathrz.time.Civil
+}
+
+/// One hour of the forecast; the provider dates it by its end.
+pub struct HourAhead { pub start: weathrz.time.Civil, pub point: weathrz.weather.HourPoint }
+
+/// Works out sunrise and sunset; nothing when the sun stays up or down all day.
+/// It scans the whole day, so keep the answer rather than asking for every frame.
+pub fn sun_times(
+    latitude: f64, longitude: f64, now: weathrz.time.Civil, now_utc: weathrz.time.Utc,
+) -> Option<SunTimes> {
+    // The two clocks are read a moment apart, so the difference is only nearly the zone's offset.
+    let apart = now.ms - now_utc.ms + weathrz.time.MINUTE / 2
+    let offset = weathrz.util.div_floor(apart, weathrz.time.MINUTE) * weathrz.time.MINUTE
+    let midnight = weathrz.time.Utc { ms: now.ms - weathrz.util.mod_floor(now.ms, weathrz.time.DAY) - offset }
+    let rise = weathrz.astro.sunrise_after(latitude, longitude, midnight)?
+    let set = weathrz.astro.sunset_after(latitude, longitude, rise)?
+    let from = weathrz.time.Civil { ms: rise.ms + offset }
+    let to = weathrz.time.Civil { ms: set.ms + offset }
+    let day = weathrz.util.mod_floor(to.ms, weathrz.time.DAY) - weathrz.util.mod_floor(from.ms, weathrz.time.DAY)
+    .Some(SunTimes { rise: from.tod(), set: to.tod(), daylight_minutes: day / weathrz.time.MINUTE })
+}
+
+/// The time at the place the reading is for, which may lie in another zone.
+pub fn local_now(
+    weather: weathrz.weather.WeatherData, now: weathrz.time.Civil, now_utc: weathrz.time.Utc,
+) -> weathrz.time.Civil {
+    match weather.sun.utc_offset_secs {
+        .Some(seconds) => now_utc.to_civil(seconds.to_i64())
+        .None => now
+    }
+}
+
+/// The provider's sunrise and sunset, or our own when it gives none.
+pub fn provider_or_computed(
+    weather: weathrz.weather.WeatherData,
+    latitude: f64,
+    longitude: f64,
+    now: weathrz.time.Civil,
+    now_utc: weathrz.time.Utc,
+) -> Option<SunTimes> {
+    let given = provider_times(weather.sun)
+    if given is .Some(_) { return given }
+    sun_times(latitude, longitude, local_now(weather, now, now_utc), now_utc)
+}
+
+priv fn provider_times(sun: weathrz.weather.CelestialEvents) -> Option<SunTimes> {
+    let rise = sun.rise?
+    let set = sun.set?
+    .Some(SunTimes { rise, set, daylight_minutes: (set.secs.to_i64() - rise.secs.to_i64()) / 60 })
+}
+
+pub fn compass(degrees: f64) -> str {
+    let turned = degrees % 360.0
+    let from_north = if turned < 0.0 { turned + 360.0 } else { turned }
+    COMPASS[((from_north + 22.5) / 45.0).to_u64() % COMPASS.len()].clone()
+}
+
+pub fn uv_band(uv: f64) -> str {
+    let level = uv.round()
+    let band = if level < 3.0 {
+        weathrz.text.UV_LOW
+    } else if level < 6.0 {
+        weathrz.text.UV_MODERATE
+    } else if level < 8.0 {
+        weathrz.text.UV_HIGH
+    } else if level < 11.0 {
+        weathrz.text.UV_VERY_HIGH
+    } else {
+        weathrz.text.UV_EXTREME
+    }
+    band.clone()
+}
+
+/// The lit part of the moon's face, 0 to 1.
+pub fn moon_lit(phase: f64) -> f64 { (1.0 - (phase * std.f64.TAU).cos()) / 2.0 }
+
+pub fn moon_name(phase: f64) -> str {
+    let part = phase - phase.floor()
+    let index: u64 = if part < 0.03 || part >= 0.97 {
+        0
+    } else if part < 0.22 {
+        1
+    } else if part < 0.28 {
+        2
+    } else if part < 0.47 {
+        3
+    } else if part < 0.53 {
+        4
+    } else if part < 0.72 {
+        5
+    } else if part < 0.78 {
+        6
+    } else {
+        7
+    }
+    weathrz.text.MOON_PHASES[index].clone()
+}
+
+/// The next hours of the forecast, the one that `now` is in first.
+pub fn hours_ahead(weather: weathrz.weather.WeatherData, now: weathrz.time.Civil) -> Vec<HourAhead> {
+    let ahead: Vec<HourAhead> = []
+    for point in weather.outlook {
+        if ahead.len() == HOURS_SHOWN { break }
+        if weathrz.weather.parse_hour(point.time) is .Some(end) && end.ms > now.ms {
+            ahead.push(HourAhead { start: end.plus(-weathrz.time.HOUR), point: point.clone() })
+        }
+    }
+    ahead
+}
+
+/// The card's rows as label and value.
+pub fn rows(facts: Facts) -> Vec<(str, str)> {
+    let weather = facts.weather
+    let out: Vec<(str, str)> = [
+        (weathrz.text.DETAILS_NOW.clone(), now_text(weather, facts.units)),
+        (weathrz.text.WIND.clone(), wind_text(weather, facts.units)),
+    ]
+    if weather.humidity is .Some(humidity) {
+        out.push((weathrz.text.HUMIDITY.clone(), "${humidity.round().to_i64()}%"))
+    }
+    if weather.sun.is_day && weather.uv_index is .Some(uv) {
+        out.push((weathrz.text.UV.clone(), "${uv.round().to_i64()} · ${uv_band(uv)}"))
+    }
+    if facts.aqi is .Some(aqi) {
+        let band = weathrz.text.aqi_band(weathrz.weather.AqiBand.from_aqi(aqi))
+        out.push((weathrz.text.DETAILS_AIR.clone(), "${weathrz.text.AQI} $aqi · $band"))
+    }
+    if facts.sun_times is .Some(times) { out.push((weathrz.text.DETAILS_SUN.clone(), sun_text(times))) }
+    if facts.sun is .Some(sky) {
+        let label = if facts.sun_times is .Some(_) { "" } else { weathrz.text.DETAILS_SUN.clone() }
+        out.push((label, height_text(sky)))
+    }
+    if facts.moon_phase is .Some(phase) {
+        let percent = (moon_lit(phase) * 100.0).round().to_i64()
+        out.push((weathrz.text.DETAILS_MOON.clone(), "${moon_name(phase)} · $percent% ${weathrz.text.LIT}"))
+    }
+    let hours = hours_ahead(weather, facts.now)
+    if hours.is_empty() { return out }
+    out.push(("", ""))
+    out.push((weathrz.text.DETAILS_NEXT_HOURS.clone(), ""))
+    for hour in hours { out.push((hour.start.tod().hhmm(), hour_text(hour.point, facts.units))) }
+    out
+}
+
+priv fn now_text(weather: weathrz.weather.WeatherData, units: weathrz.weather.WeatherUnits) -> str {
+    let (temp, unit) = weathrz.weather.format_temperature(weather.temperature, units.temperature)
+    let line = "${weathrz.text.condition(weather.condition)} · ${weathrz.util.fixed(temp, 1)}$unit"
+    if weather.feels_like is .Some(feels) {
+        let (value, _) = weathrz.weather.format_temperature(feels, units.temperature)
+        line.push(" (${weathrz.text.FEELS} ${value.round().to_i64()}°)")
+    }
+    line
+}
+
+priv fn wind_text(weather: weathrz.weather.WeatherData, units: weathrz.weather.WeatherUnits) -> str {
+    let (wind, unit) = weathrz.weather.format_wind_speed(weather.wind_speed, units.wind_speed)
+    "${weathrz.util.fixed(wind, 1)} $unit ${weathrz.text.FROM_THE} ${compass(weather.wind_direction)}"
+}
+
+priv fn sun_text(times: SunTimes) -> str {
+    let line = "${weathrz.text.RISE} ${times.rise.hhmm()} · ${weathrz.text.SET} ${times.set.hhmm()}"
+    let minutes = times.daylight_minutes
+    if minutes > 0 {
+        let rest = weathrz.util.zeros((minutes % 60).to_u64(), 2)
+        line.push(" · ${minutes / 60} h $rest m ${weathrz.text.OF_DAYLIGHT}")
+    }
+    line
+}
+
+priv fn height_text(sky: weathrz.astro.SunSky) -> str {
+    if sky.elevation_deg <= 0.0 { return "${weathrz.text.NOW} ${weathrz.text.BELOW_THE_HORIZON}" }
+    let height = sky.elevation_deg.round().to_i64()
+    "${weathrz.text.NOW} $height° ${weathrz.text.UP_IN_THE} ${compass(sky.azimuth_deg)}"
+}
+
+priv fn hour_text(point: weathrz.weather.HourPoint, units: weathrz.weather.WeatherUnits) -> str {
+    let line = weathrz.text.condition(weathrz.weather.WeatherCondition.from_wmo(point.code)).clone()
+    if point.probability is .Some(chance) { line.push(" · $chance%") }
+    if point.precipitation > 0.0 {
+        let (amount, unit) = weathrz.weather.format_precipitation(point.precipitation, units.precipitation)
+        line.push(" · ${weathrz.util.fixed(amount, 1)} $unit")
+    }
+    line
+}

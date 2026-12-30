@@ -1,0 +1,106 @@
+/// Ornaments under the eave beside the door: lampions, ketupat, a crescent, parols, a wreath.
+namespace weathrz.animation
+
+pub const HANGINGS_ID: str = "holiday_hangings"
+
+const SWING_PHASE_FRAMES: u64 = 20
+
+@derive(Copy, Eq, Show)
+enum Ornament { Lampion, Ketupat, Crescent, Parol, Wreath }
+
+/// Each ornament with its picture and mask.
+const ORNAMENTS: [(Ornament, str, str); 5] = [
+    (Ornament.Lampion, " .-.\n(|||)\n '-'\n  :", " yyy\nrrrrr\n yyy\n  y"),
+    (Ornament.Ketupat, " /\\\n/\\/\\\n\\/\\/\n \\/", " gy\ngygy\nygyg\n yg"),
+    (Ornament.Crescent, " .-\n( *\n '-", " yy\ny f\n yy"),
+    (Ornament.Parol, "  /\\\n <**>\n  \\/\n  ||", "  yy\n ryyr\n  yy\n  rg"),
+    (Ornament.Wreath, "(*)", "grg"),
+]
+
+/// An ornament and the column of the house it hangs from.
+@derive(Copy, Eq, Show)
+struct Hanging { ornament: Ornament, column: i32 }
+
+priv fn swings(o: Ornament) -> bool { !(o is .Crescent | .Wreath) }
+
+priv fn past_the_eve(events: weathrz.events.ActiveEvents, look: weathrz.events.Look) -> bool {
+    match events.since_start_of(look) { .Some(since) => since >= EVE_MS, .None => false }
+}
+
+priv fn hangings_for(events: weathrz.events.ActiveEvents) -> Vec<Hanging> {
+    let out: Vec<Hanging> = []
+    if events.has(.LunarNewYear) || events.has(.Lanterns) {
+        out.push(Hanging { ornament: .Lampion, column: 11 })
+        out.push(Hanging { ornament: .Lampion, column: 20 })
+    } else if events.has(.Parol) {
+        out.push(Hanging { ornament: .Parol, column: 11 })
+        out.push(Hanging { ornament: .Parol, column: 20 })
+    } else if past_the_eve(events, .Ketupat) {
+        out.push(Hanging { ornament: .Ketupat, column: 11 })
+        out.push(Hanging { ornament: .Ketupat, column: 21 })
+    }
+    if events.has(.Ramadan) || events.has(.Eid) { out.push(Hanging { ornament: .Crescent, column: 7 }) }
+    if events.has(.Wreath) { out.push(Hanging { ornament: .Wreath, column: 14 }) }
+    out
+}
+
+priv fn ornament_pictures() -> Vec<Vec<HolidayCell>> {
+    let out: Vec<Vec<HolidayCell>> = []
+    for entry in ORNAMENTS { out.push(holiday_cells(entry.1, entry.2)) }
+    out
+}
+
+priv fn picture_index(o: Ornament) -> u64 {
+    for i in 0..ORNAMENTS.len() { if ORNAMENTS[i].0 == o { return i } }
+    0
+}
+
+priv fn placed_hangings(
+    hangings: [Hanging], pictures: Vec<Vec<HolidayCell>>, door: weathrz.scene.DoorAnchor, size: Size,
+    wind_kmh: f32, frame: u64,
+) -> Vec<Placed> {
+    let left = house_left(door)
+    let house_top = weathrz.util.less16(door.ground_y, weathrz.scene.HOUSE_HEIGHT)
+    let top = (house_top + weathrz.scene.EAVE_ROW + 1).to_i32()
+    let out: Vec<Placed> = []
+    for i in 0..hangings.len() {
+        let hanging = hangings[i]
+        let swing = if swings(hanging.ornament) {
+            std.num.clamp(weathrz.scene.sway(wind_kmh, frame + i * SWING_PHASE_FRAMES), -1, 1).to_i32()
+        } else {
+            0
+        }
+        for cell in pictures[picture_index(hanging.ornament)] {
+            // The top row is the hook, which stays put.
+            let shift = if cell.dy == 0 { 0 } else { swing }
+            push_cell(mut out, cell, left + hanging.column + shift, top, size)
+        }
+    }
+    out
+}
+
+pub struct Hangings {
+    priv pictures: Vec<Vec<HolidayCell>>
+    priv frame: u64
+    priv wind_kmh: f32
+}
+
+pub fn Hangings.new() -> Hangings { Hangings { pictures: ornament_pictures(), frame: 0, wind_kmh: 0.0 } }
+
+pub impl System for Hangings {
+    fn id(s: Self) -> str { HANGINGS_ID }
+
+    fn layer(s: Self) -> RenderLayer { .PostScene }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool { ctx.door.is_some() && !hangings_for(ctx.events).is_empty() }
+
+    fn on_wind(mut s: Self, wind: Wind) { s.wind_kmh = wind.speed_kmh }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) { s.frame += 1 }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        let .Some(door) = ctx.door else { return }
+        let cells = placed_hangings(hangings_for(ctx.events), s.pictures, door, ctx.size, s.wind_kmh, s.frame)
+        draw_placed(mut r, cells, ctx.colors.palette)
+    }
+}

@@ -1,0 +1,111 @@
+/// Where the user is, asked of the network, and what the place is called.
+namespace weathrz.geolocation
+
+const IPINFO_URL: str = "https://ipinfo.io/json"
+const NOMINATIM_URL: str = "https://nominatim.openstreetmap.org/reverse"
+const ATTEMPTS: u32 = 3
+const FIRST_DELAY_MS: i64 = 500
+const NAP_MS: i64 = 50
+
+@derive(Eq, std.Json)
+pub struct GeoLocation {
+    pub latitude: f64
+    pub longitude: f64
+    pub city: Option<str>
+}
+
+@derive(std.Json)
+priv struct IpInfo {
+    loc: str
+    city: Option<str>
+}
+
+@derive(std.Json)
+priv struct Address {
+    city: Option<str>
+    town: Option<str>
+    village: Option<str>
+}
+
+@derive(std.Json)
+priv struct ReverseReply { address: Option<Address> }
+
+/// The place the user's IP address points to, from the last day's answer when there is one.
+pub fn detect_location() -> GeoLocation
+    needs { weathrz.http.Http, std.sys.Fs, std.sys.Env, std.sys.Clock }
+    fails { weathrz.error.GeolocationError }
+{
+    if weathrz.cache.load_location() is .Some(saved) { return saved.clone() }
+    detect_location_fresh()?
+}
+
+/// The same, always asked anew. A network failure is tried again twice.
+pub fn detect_location_fresh() -> GeoLocation
+    needs { weathrz.http.Http, std.sys.Fs, std.sys.Env, std.sys.Clock }
+    fails { weathrz.error.GeolocationError }
+{
+    loop (attempt: u32 = 1, delay_ms: i64 = FIRST_DELAY_MS) {
+        match try { ask_ipinfo()? } {
+            .Ok(found) => {
+                weathrz.cache.save_location(found)
+                return found.clone()
+            }
+            .Err(e) => {
+                let again = e is .Unreachable(cause) && cause.is_retryable()
+                if !again || attempt == ATTEMPTS { fail e.clone() }
+            }
+        }
+        pause(delay_ms)
+        continue(attempt + 1, delay_ms * 2)
+    }
+}
+
+/// Sleeps in short naps, so that a cancelled task ends soon.
+priv fn pause(ms: i64) needs { std.sys.Clock } {
+    for _ in 0..ms / NAP_MS {
+        if std.tasks.scope_cancelled() { return }
+        std.sys.Clock.sleep(std.time.millis(NAP_MS))
+    }
+}
+
+priv fn ask_ipinfo() -> GeoLocation needs { weathrz.http.Http } fails { weathrz.error.GeolocationError } {
+    let req = weathrz.http.Request.get(IPINFO_URL).with_timeouts(5, 10)
+    let body = weathrz.http.fetch_ok(req) catch { e => fail .Unreachable(e) }
+    let info = std.json.decode<IpInfo>(body) catch { _ => fail .Unreachable(.BadJson(IPINFO_URL)) }
+    let parts = info.loc.split(",")
+    if parts.len() != 2 { fail .Unreadable("Invalid location format from ipinfo.io") }
+    GeoLocation {
+        latitude: std.num.parse_f64(parts[0]) catch { _ => fail .Unreadable("Invalid latitude format") },
+        longitude: std.num.parse_f64(parts[1]) catch { _ => fail .Unreadable("Invalid longitude format") },
+        city: info.city,
+    }
+}
+
+/// The city, town or village at a place, or nothing: at sea, or when the lookup fails.
+/// `language` is a language code, or `auto` for the place's own.
+pub fn reverse_geocode(latitude: f64, longitude: f64, language: str) -> Option<str>
+    needs { weathrz.http.Http, std.sys.Fs, std.sys.Env, std.sys.Clock }
+{
+    if weathrz.cache.load_city(latitude, longitude, language) is .Some(saved) { return .Some(saved.clone()) }
+    let city = ask_nominatim(latitude, longitude, language)?
+    weathrz.cache.save_city(city, latitude, longitude, language)
+    .Some(city)
+}
+
+priv fn nominatim_request(latitude: f64, longitude: f64, language: str) -> weathrz.http.Request {
+    let place = "lat=${weathrz.util.plain(latitude)}&lon=${weathrz.util.plain(longitude)}"
+    let req = weathrz.http.Request.get("$NOMINATIM_URL?$place&format=json&zoom=10")
+        .with_timeouts(3, 5)
+        .with_header("User-Agent", "weathrz/${weathrz.VERSION}")
+    if language == "auto" { req } else { req.with_header("Accept-Language", language) }
+}
+
+priv fn ask_nominatim(latitude: f64, longitude: f64, language: str) -> Option<str> needs { weathrz.http.Http } {
+    let answer = (try weathrz.http.Http.fetch(nominatim_request(latitude, longitude, language))).ok()?
+    let reply = (try std.json.decode<ReverseReply>(answer.body)).ok()?
+    let address = reply.address?
+    for name in [address.city, address.town, address.village] {
+        if name is .Some(_) { return name.clone() }
+    }
+    .None
+}

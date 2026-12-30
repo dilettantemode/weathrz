@@ -1,0 +1,191 @@
+/// What can go wrong, and how it is put to the user.
+namespace weathrz.error
+
+@derive(Eq)
+pub enum NetworkError {
+    /// The `curl` program that makes the requests is not installed.
+    NoCurl
+    Dns { url: str }
+    Timeout { url: str, timeout_secs: u64 }
+    Refused { url: str }
+    Http { url: str, status: u64 }
+    BadJson { url: str }
+    Other { reason: str }
+}
+
+@derive(Eq)
+pub enum DataError {
+    NoData
+    Unreadable { reason: str }
+    Bad { reason: str }
+}
+
+@derive(Eq)
+pub enum ConfigError {
+    Read { path: str, reason: str }
+    Parse { reason: str }
+    NoConfigDir
+    InvalidLatitude { value: f64 }
+    InvalidLongitude { value: f64 }
+    InvalidEnvVar { name: str, value: str }
+    InvalidApiKey { reason: str }
+}
+
+@derive(Eq)
+pub enum TerminalError {
+    NotATty
+    NoSize
+    TooSmall { width: u16, height: u16, min_width: u16, min_height: u16 }
+}
+
+@derive(Eq)
+pub enum GeolocationError {
+    Unreachable { cause: NetworkError }
+    Unreadable { reason: str }
+    RetriesExhausted { attempts: u32 }
+}
+
+@derive(Eq)
+pub enum WeatherError {
+    Network { cause: NetworkError }
+    Config { cause: ConfigError }
+    Geolocation { cause: GeolocationError }
+    Data { cause: DataError }
+}
+
+/// Names the address in a failed request.
+pub fn NetworkError.of(e: weathrz.http.Error, url: str, timeout_secs: u64) -> NetworkError {
+    match e {
+        .NoCurl => .NoCurl
+        .Dns => .Dns(url.clone())
+        .Refused => .Refused(url.clone())
+        .Timeout => .Timeout { url: url.clone(), timeout_secs }
+        .Rejected(reason) => .Other(reason.clone())
+        .Other(reason) => .Other(reason.clone())
+    }
+}
+
+pub fn NetworkError.is_retryable(e: NetworkError) -> bool { e is .Timeout { .. } | .Refused(_) | .Dns(_) }
+
+pub fn NetworkError.message(e: NetworkError) -> str {
+    match e {
+        .NoCurl => "weathrz needs the curl program to reach the weather services. Install curl and try again."
+        .Dns(url) => "Cannot reach $url. Check your internet connection or DNS settings."
+        .Timeout { url, timeout_secs } => "Request to $url timed out after ${timeout_secs}s. Check your internet connection."
+        .Refused(url) => "Cannot connect to $url. The service may be down."
+        .Http { url, status } => "Server error from $url: HTTP $status"
+        .BadJson(url) => "Received invalid data from $url"
+        .Other(reason) => "Network error: $reason"
+    }
+}
+
+pub fn ConfigError.kind(e: ConfigError) -> str {
+    match e {
+        .Read { .. } => "ReadError"
+        .Parse(_) => "ParseError"
+        .NoConfigDir => "NoConfigDir"
+        .InvalidLatitude(_) => "InvalidLatitude"
+        .InvalidLongitude(_) => "InvalidLongitude"
+        .InvalidEnvVar { .. } => "InvalidEnvVar"
+        .InvalidApiKey(_) => "InvalidAPIKey"
+    }
+}
+
+pub fn TerminalError.message(e: TerminalError) -> str {
+    match e {
+        .NotATty => "This application must be run in a terminal.\nIt cannot work when output is redirected or piped."
+        .NoSize => "Cannot detect terminal size.\nMake sure you're running in a standard terminal."
+        .TooSmall { width, height, min_width, min_height } =>
+            "Terminal window is too small (${width}x$height).\nPlease resize to at least ${min_width}x$min_height characters."
+    }
+}
+
+const FALLBACK: str = "Using configured/default location."
+
+pub fn GeolocationError.message(e: GeolocationError) -> str {
+    let what = match e {
+        .Unreachable(cause) => match cause {
+            .Timeout { timeout_secs, .. } => "Location detection timed out after ${timeout_secs}s. Check your internet connection."
+            .Dns(_) => "Cannot reach location service. Check your DNS settings."
+            .Refused(_) => "Location service is unavailable. Try again later."
+            .Http { status, .. } => "Location service returned error (HTTP $status)."
+            .BadJson(_) => "Received invalid data from location service."
+            .NoCurl => cause.message()
+            .Other(_) => "Cannot auto-detect location. Check your internet connection."
+        }
+        .Unreadable(_) => "Received invalid location data."
+        .RetriesExhausted(attempts) => "Failed to detect location after $attempts attempts."
+    }
+    "$what\n$FALLBACK"
+}
+
+pub impl std.Show for NetworkError {
+    fn show(x: Self, mut s: str) {
+        s.push(match x {
+            .NoCurl => "the curl program is not installed"
+            .Dns(url) => "DNS resolution failed for $url"
+            .Timeout { url, timeout_secs } => "connection timeout after ${timeout_secs}s for $url"
+            .Refused(url) => "connection refused for $url"
+            .Http { url, status } => "HTTP request failed for $url: $status"
+            .BadJson(url) => "failed to parse JSON response from $url"
+            .Other(reason) => "network error: $reason"
+        })
+    }
+}
+
+pub impl std.Show for DataError {
+    fn show(x: Self, mut s: str) {
+        s.push(match x {
+            .NoData => "Provider returned no data"
+            .Unreadable(reason) => "Failed to parse data: $reason"
+            .Bad(reason) => "Provider returned bad data: $reason"
+        })
+    }
+}
+
+pub impl std.Show for ConfigError {
+    fn show(x: Self, mut s: str) {
+        s.push(match x {
+            .Read { path, .. } => "failed to read config file at $path"
+            .Parse(_) => "invalid TOML syntax in config file"
+            .NoConfigDir => "could not determine config directory (check $$XDG_CONFIG_HOME or $$HOME)"
+            .InvalidLatitude(value) => "invalid latitude ${weathrz.util.plain(value)} (must be between -90 and 90)"
+            .InvalidLongitude(value) => "invalid longitude ${weathrz.util.plain(value)} (must be between -180 and 180)"
+            .InvalidEnvVar { name, value } =>
+                "invalid value for $$$name (expected a float, got ${weathrz.util.quoted(value)})"
+            .InvalidApiKey(reason) => "invalid API Key ($reason)"
+        })
+    }
+}
+
+pub impl std.Show for TerminalError {
+    fn show(x: Self, mut s: str) {
+        s.push(match x {
+            .NotATty => "not running in a terminal (output is redirected or piped)"
+            .NoSize => "failed to get terminal size"
+            .TooSmall { width, height, min_width, min_height } =>
+                "terminal is too small (minimum: ${min_width}x$min_height, current: ${width}x$height)"
+        })
+    }
+}
+
+pub impl std.Show for GeolocationError {
+    fn show(x: Self, mut s: str) {
+        s.push(match x {
+            .Unreachable(_) => "cannot reach geolocation service"
+            .Unreadable(reason) => "failed to parse location data: $reason"
+            .RetriesExhausted(attempts) => "failed after $attempts retry attempts"
+        })
+    }
+}
+
+pub impl std.Show for WeatherError {
+    fn show(x: Self, mut s: str) {
+        s.push(match x {
+            .Network(cause) => "$cause"
+            .Config(cause) => "$cause"
+            .Geolocation(cause) => "$cause"
+            .Data(cause) => "$cause"
+        })
+    }
+}

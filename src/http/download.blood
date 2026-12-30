@@ -1,0 +1,38 @@
+/// Files from the network straight onto the disk, for the self-update.
+namespace weathrz.http
+
+const MAX_DOWNLOAD_BYTES: u64 = 67_108_864
+const DOWNLOAD_TIMEOUT_SECS: u64 = 600
+
+pub shareable service Download {
+    /// Writes what `url` answers to the file `path` and returns the HTTP status. The file holds
+    /// the server's error page when the status is not a success.
+    fn to_file(url: str, path: str) -> u64 fails { Error }
+}
+
+/// The transfer as a curl config file: later lines win over the ones every request shares.
+priv fn download_config(url: str, path: str) -> str fails { Error } {
+    let config = curl_config(Request.get(url).with_timeouts(10, DOWNLOAD_TIMEOUT_SECS))?
+    config.push("no-compressed\nmax-filesize = $MAX_DOWNLOAD_BYTES\n")
+    push_option(mut config, "output", path)?
+    config
+}
+
+pub layer Download.Curl: Download needs { std.sys.Process } {
+    fn to_file(url: str, path: str) -> u64 fails { Error } {
+        run_curl(download_config(url, path)?)?.status
+    }
+}
+
+/// Answers with the bytes kept for the first part of the url that matches, or 404.
+pub layer Download.Canned(move files: Vec<(str, Vec<u8>)>): Download needs { std.sys.Fs } {
+    fn to_file(url: str, path: str) -> u64 fails { Error } {
+        for file in files {
+            if url.contains(file.0) {
+                std.sys.Fs.write_atomic(path, file.1) catch { e => fail .Other("$e") }
+                return 200
+            }
+        }
+        404
+    }
+}

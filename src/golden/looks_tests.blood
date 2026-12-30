@@ -1,0 +1,22 @@
+namespace weathrz.golden.looks
+
+/// SHA-256 of each recorded table, its `##` set-up lines cut to the mark and, in `small`, only the
+/// words this file writes.
+const PINS: [(str, str); 8] = [
+    ("hud", "ea5d129b52bba3a3cf9fe0a0b7441ce40ac14b686ddb3c20658ff2dc9d00ae4f"),
+    ("details", "14bd7f9d41fd3253598d2303d24ebe7c85b205d905acc50a102411808b8e1f9d"),
+    ("small", "4c9f4309c6591c102a5d56a6454729fc2df2d44b3d41646ccaecae44ea5f4a6b"),
+    ("themes", "ecd5a9aced12ef7d759fcccead0d96f31c877f26d0662f22cb9170b8a110083e"),
+    ("theme_listing", "db7aad053d1859ffe7b26b8a01f15c88ee5309a44393a6ee4cb0ab4bb582387d"),
+    ("colors", "9ec605ee29fffcc6f6bc0f59a32ba13cf55f82aac32e2d1fe5f1afbc05032fd1"),
+    ("sky_rows", "cd1c147effe737904b1a7b56a995e87d7c68725bde8fcca873f261fb25ef0fa4"),
+    ("glyphs", "60b6f2cf7dce2e2494fd024d141bc1c720d4f160b0fc000386e4ea567a8357df"),
+]
+
+test "the tables of words and colours come out as recorded" {
+    assert PINS.len() == TABLES.len()
+    for (name, pin) in PINS {
+        let written = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(table(name))))
+        assert "$name $written" == "$name $pin"
+    }
+}

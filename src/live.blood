@@ -1,0 +1,176 @@
+/// The program while the scene is up: frames to the terminal, keys and answers to the app.
+namespace weathrz.live
+
+const SIZE_WAIT_NS: u64 = 2_000_000_000
+const SIZE_LOOK_NS: u64 = 25_000_000
+const NANOS_PER_MS: u64 = 1_000_000
+/// How long to wait at exit for an update check still under way.
+const UPDATE_WAIT_NS: u64 = 500_000_000
+
+/// The real weather services. `env` is a copy, because worker threads cannot read the live one.
+pub layer weathrz.updates.Feed.Online(
+    units: weathrz.weather.WeatherUnits, provider: weathrz.weather.Provider, move met_office: weathrz.config.MetOfficeConfig,
+    move env: std.sys.EnvMap,
+): weathrz.updates.Feed needs { weathrz.http.Http, std.sys.Fs, std.sys.Clock } {
+    fn fetch(kind: weathrz.updates.Kind, ask: weathrz.updates.Ask) -> weathrz.updates.Reading {
+        match kind {
+            .Weather => match provide { std.sys.Env.Fixed(env.clone()) } {
+                try { weathrz.weather.fetch_current(ask.location, units, provider, met_office, ask.fresh)? }
+            } {
+                .Ok(data) => .Weather { data: data.clone() }
+                .Err(why) => .WeatherFailed { why: why.clone() }
+            }
+            .Air => match try { weathrz.weather.fetch_air_quality(ask.location)? } {
+                .Ok(quality) => .Air { quality }
+                .Err(_) => .AirFailed
+            }
+        }
+    }
+    fn wait(kind: weathrz.updates.Kind, failures: u32) -> u64 {
+        match kind { .Weather => weathrz.updates.next_wait(failures), .Air => weathrz.updates.air_wait(failures) }
+    }
+}
+
+/// Where the background work and the scene meet.
+priv struct Links {
+    weather: std.sync.Channel<weathrz.updates.Ask>
+    air: std.sync.Channel<weathrz.updates.Ask>
+    answers: std.sync.Channel<weathrz.updates.Answer>
+    places: std.sync.Channel<weathrz.geolocation.GeoLocation>
+}
+
+/// How the scene went.
+pub enum Ended {
+    /// The terminal could not show it.
+    NoTerminal
+    /// With a newer release, when the check found one in time.
+    Shown { update: Option<weathrz.update_check.Update> }
+}
+
+/// The terminal's size once it has one: a new pane can report nothing for a moment.
+fn settled_size(query: || -> (u16, u16) from { query }, wait_ns: u64, look_ns: u64) -> (u16, u16)
+    needs { std.sys.Clock }
+{
+    let deadline = std.sys.Clock.now() + wait_ns
+    loop {
+        let (width, height) = query()
+        if width > 0 && height > 0 || std.sys.Clock.now() >= deadline { return (width, height) }
+        std.sys.Clock.sleep(std.time.nanos(look_ns))
+    }
+}
+
+/// Hands the app's requests to the workers. A worker that has ended needs none.
+priv fn send_asks(mut app: weathrz.app.App, links: Links) {
+    let asks = app.take_asks()
+    if asks.weather is .Some(ask) { let _ = links.weather.try_send(ask) }
+    if asks.air is .Some(ask) { let _ = links.air.try_send(ask) }
+}
+
+priv fn take_answers(mut app: weathrz.app.App, links: Links, provider: weathrz.weather.Provider, now: weathrz.app.Now)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock }
+{
+    while links.answers.try_recv() is .Ok(answer) {
+        let saved: Option<(weathrz.weather.WeatherData, u64)> = if app.wants_saved(answer) {
+            weathrz.cache.last_weather(app.state.location.latitude, app.state.location.longitude, provider)
+        } else { .None }
+        app.receive(move answer, move saved, now)
+    }
+    if links.places.try_recv() is .Ok(place) { app.ip_check.answered(place, now.ns) }
+}
+
+/// Draws frames until the user quits, a signal asks for the end, or the terminal goes away.
+priv fn frames(
+    mut app: weathrz.app.App, mut term: weathrz.term.Term, mut r: weathrz.render.Renderer, mut rng: weathrz.rng.Rng,
+    links: Links, provider: weathrz.weather.Provider, clock: weathrz.clock.Clock, signals: std.sys.SignalWatcher,
+) needs {
+    terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Signals, std.sys.Fs, std.sys.Env, std.sys.Clock,
+} {
+    let out = std.bytes.Bytes.new()
+    loop {
+        if (std.sys.Signals.try_recv(signals) ?? .None) is .Some(_) { return }
+        let now = weathrz.app.Now.read(clock)
+        take_answers(mut app, links, provider, now)
+        app.drop_stale_air_quality(now)
+        let (wait_ms, ticks) = app.pace()
+        let (width, height) = r.size()
+        for _ in 1..ticks { app.advance_quietly(width, height, mut rng, now) }
+        app.draw_frame(mut r, mut rng, now)
+        r.flush(mut out)
+        term.write(out.view_of())
+        out.clear()
+        match term.poll(wait_ms * NANOS_PER_MS) {
+            .Some(.Key { code, ctrl }) => if app.press(code, ctrl, weathrz.app.Now.read(clock)) { return }
+            .Some(.FocusLost) => app.focused = false
+            .Some(.FocusGained) => app.focused = true
+            .Some(.Resize { width, height }) => {
+                r.resize(width, height)
+                let (new_width, new_height) = r.size()
+                app.resize(new_width, new_height)
+            }
+            .Some(.Closed) => return
+            .None => {}
+        }
+        send_asks(mut app, links)
+    }
+}
+
+/// Runs the scene from the first frame to the last, with its background work around it.
+pub fn run(
+    config: weathrz.config.Config, move options: weathrz.app.Options, condition: Option<weathrz.weather.WeatherCondition>,
+    colors: weathrz.theme.ThemeColors, help: Vec<(str, str)>, clock: weathrz.clock.Clock, signals: std.sys.SignalWatcher,
+) -> Ended needs {
+    terminal.HostSys, std.os.Libc, std.os.ExitCleanup, std.sys.Signals, std.sys.Fs, std.sys.Env, std.sys.Clock,
+    std.sys.Stdio, std.tasks.Tasks, weathrz.http.Http, weathrz.updates.Feed,
+} {
+    let term = weathrz.term.Term.open()
+    if !term.is_open() {
+        weathrz.term.Term.close(move term)
+        return .NoTerminal
+    }
+    let size = settled_size({ => term.size() }, SIZE_WAIT_NS, SIZE_LOOK_NS)
+    let r = weathrz.render.Renderer.new(size.0, size.1, weathrz.render.ColorSupport.detect(true))
+    let (width, height) = r.size()
+    let rng = weathrz.rng.Rng.from_seed(std.sys.Clock.now() ^ weathrz.time.Utc.now().ms.to_u64())
+    let app = weathrz.app.App.new(config, move options, condition, colors, width, height, weathrz.app.Now.read(clock), mut rng)
+    app.set_help(help)
+
+    let links = Links {
+        weather: std.sync.Channel.new<weathrz.updates.Ask>(4), air: std.sync.Channel.new<weathrz.updates.Ask>(4),
+        answers: std.sync.Channel.new<weathrz.updates.Answer>(8), places: std.sync.Channel.new<weathrz.geolocation.GeoLocation>(1),
+    }
+    let releases = std.sync.Channel.new<weathrz.update_check.Update>(1)
+    let looks_for_update = config.wants_update_check()
+    let checks_place = config.location.ip_check
+    let env = std.sys.Env.snapshot()
+    let update = scope {
+        let weather = fork { weathrz.updates.keep_fresh(.Weather, links.weather, links.answers) }
+        let air = fork { weathrz.updates.keep_fresh(.Air, links.air, links.answers) }
+        let place = fork {
+            if checks_place {
+                let found = provide { std.sys.Env.Fixed(env.clone()) } { try { weathrz.geolocation.detect_location_fresh()? } }
+                if found is .Ok(here) { let _ = links.places.try_send(here.clone()) }
+            }
+        }
+        let release = fork {
+            if looks_for_update && (try { weathrz.update_check.check()? }) is .Ok(.Some(newer)) { let _ = releases.try_send(newer.clone()) }
+            releases.close()
+        }
+        send_asks(mut app, links)
+        frames(mut app, mut term, mut r, mut rng, links, config.provider, clock, signals)
+        // The screen comes back at once; the work behind it may take a moment to stop.
+        weathrz.term.Term.close(move term)
+        std.tasks.Task.cancel(move weather)
+        std.tasks.Task.cancel(move air)
+        std.tasks.Task.cancel(move place)
+        let update = releases.recv_timeout(UPDATE_WAIT_NS).ok()
+        std.tasks.Task.cancel(move release)
+        update
+    }
+    let Links { weather, air, answers, places } = move links
+    std.sync.Channel.release(move weather)
+    std.sync.Channel.release(move air)
+    std.sync.Channel.release(move answers)
+    std.sync.Channel.release(move places)
+    std.sync.Channel.release(move releases)
+    .Shown { update }
+}

@@ -1,0 +1,32 @@
+/// Replays the recordings of everything that flies, and of the Halloween and Christmas sets.
+namespace weathrz.golden.flyers
+
+priv fn listed(s: weathrz.golden.Setup, key: str) -> Vec<str> {
+    if s.get(key) is .Some(text) { text.split(",") } else { [] }
+}
+
+/// The settings of a scene, read the way the settings file is.
+priv fn settings(s: weathrz.golden.Setup) -> weathrz.animation.FlyerSettings {
+    let banner: Option<str> = if s.get("banner") is .Some(text) { .Some(text.replace("_", " ")) } else { .None }
+    let (out, _) = weathrz.animation.FlyerSettings.from_config(weathrz.config.SkyConfig {
+        flyers: listed(s, "flyers"), characters: listed(s, "characters"),
+        every: s.get("every"), specials: s.get("specials"), banner,
+    })
+    out.preview = s.get("preview")
+    out.moon_hidden = s.on("moon_hidden")
+    out
+}
+
+pub fn flyers(s: weathrz.golden.Setup) -> weathrz.animation.Flyers { weathrz.animation.Flyers.new(settings(s)) }
+pub fn kite(s: weathrz.golden.Setup) -> weathrz.animation.Kite { weathrz.animation.Kite.new(s.on("preview")) }
+
+pub fn main() {
+    provide { std.sys.Host } {
+        let _ = weathrz.golden.check("airplanes") { s, _ => flyers(s) }
+        let _ = weathrz.golden.check("kite") { s, _ => kite(s) }
+        let _ = weathrz.golden.check("fireworks") { _, _ => weathrz.animation.Fireworks.new() }
+        let _ = weathrz.golden.check("halloween_bats") { _, _ => weathrz.animation.Bats.new() }
+        let _ = weathrz.golden.check("halloween_pumpkins") { _, _ => weathrz.animation.Pumpkins.new() }
+        let _ = weathrz.golden.check("christmas_lights") { _, _ => weathrz.animation.ChristmasLights.new() }
+    }
+}

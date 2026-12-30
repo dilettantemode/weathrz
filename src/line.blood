@@ -1,0 +1,199 @@
+/// `--line` and `--json`: the weather once, on standard output, for status bars and scripts.
+namespace weathrz.line
+
+/// A saved reading younger than this is as good as a new one, and shows no age.
+const FRESH_SECS: u64 = 600
+const FETCH_SECS: u64 = 8
+const STALE_OUTLOOK_SECS: u64 = 3600
+/// Several greetings take turns, a minute each, since a status bar asks seldom.
+const GREETING_TURN_SECS: i64 = 60
+
+/// A reading, and its age in seconds when it is an old one.
+@derive(Eq)
+pub struct Reading {
+    pub weather: weathrz.weather.WeatherData
+    pub age_secs: Option<u64> = Option<u64>.None
+}
+
+/// The hours ahead of an old reading are no longer ahead.
+priv fn without_old_outlook(move data: weathrz.weather.WeatherData, age_secs: u64) -> weathrz.weather.WeatherData {
+    if age_secs >= STALE_OUTLOOK_SECS { data.outlook = [] }
+    data
+}
+
+priv fn age_words(seconds: u64) -> str {
+    if seconds < 3600 { "${seconds / 60} min" } else { "${seconds / 3600} h" }
+}
+
+/// Made-up weather for `--simulate`.
+pub fn simulated(condition: weathrz.weather.WeatherCondition, night: bool) -> weathrz.weather.WeatherData {
+    weathrz.weather.WeatherData {
+        condition,
+        temperature: if condition.is_snowing() || condition is .FreezingRain { -3.0 } else { 20.0 },
+        precipitation: if condition.is_raining() { 2.5 } else { 0.0 },
+        wind_speed: weathrz.weather.kmh_to_ms(if condition.is_thunderstorm() { 45.0 } else { 10.0 }),
+        wind_direction: 225.0,
+        sun: weathrz.weather.CelestialEvents { is_day: !night },
+        moon_phase: .Some(0.5),
+        humidity: .Some(75.0),
+        timestamp: "simulated",
+    }
+}
+
+/// The weather at the configured place: a recent saved reading, a new one, or else the last one
+/// there is. The error is the message for the user.
+pub fn fetch(config: weathrz.config.Config) -> Result<Reading, str>
+    needs { weathrz.http.Http, std.sys.Fs, std.sys.Env, std.sys.Clock }
+{
+    let at = weathrz.weather.WeatherLocation { latitude: config.location.latitude, longitude: config.location.longitude }
+    let last = weathrz.cache.last_weather(at.latitude, at.longitude, config.provider)
+    if last is .Some((data, age)) && age < FRESH_SECS && !weathrz.weather.predates_the_outlook(data, config.provider) {
+        return .Ok(Reading { weather: data.clone() })
+    }
+    let fetched = provide { weathrz.http.Http.Within(FETCH_SECS) } {
+        try { weathrz.weather.fetch_current(at, config.units, config.provider, config.met_office, true)? }
+    }
+    match fetched {
+        .Ok(weather) => .Ok(Reading { weather: weather.clone() })
+        .Err(.Config(cause)) => .Err("weathrz: $cause")
+        .Err(_) => match last {
+            .Some((data, age)) => .Ok(Reading { weather: without_old_outlook(data.clone(), age), age_secs: .Some(age) })
+            .None => .Err("weathrz: offline, and no saved reading from the last 48 h")
+        }
+    }
+}
+
+/// The one-line text: the status bar's parts without its separators and key hint.
+pub fn compose(reading: Reading, config: weathrz.config.Config, greeting: Option<weathrz.hud.Greeting>) -> str {
+    let mode: weathrz.config.IconMode = config.icon_mode().ok() ?? .Ascii
+    let at = config.location.clone()
+    let place: Option<str> = if at.hide {
+        .None
+    } else {
+        .Some(at.city ?? "${weathrz.util.fixed(at.latitude, 2)}, ${weathrz.util.fixed(at.longitude, 2)}")
+    }
+    let parts: Vec<str> = []
+    if greeting is .Some(day) {
+        parts.push(match mode { .Nerd => "${std.text.from_scalar(day.icon)} ${day.text}".trim(), .Ascii => day.text.trim() })
+    }
+    for part in weathrz.hud.weather_segments(reading.weather, config.units, false, place, .None, mode) {
+        if !(part.role is .Separator | .Hint) { parts.push(part.text.trim()) }
+    }
+    if reading.age_secs is .Some(age) && age >= FRESH_SECS { parts.push("${age_words(age)} ago") }
+    weathrz.util.join(parts, match mode { .Nerd => "  ", .Ascii => " | " })
+}
+
+/// Today's greeting for the line.
+priv fn greeting(now: weathrz.time.Civil, settings: weathrz.events.EventSettings) -> Option<weathrz.hud.Greeting> {
+    let shown = weathrz.events.resolve(now, settings).greeting_turning_every(GREETING_TURN_SECS)?
+    let short = weathrz.events.short_greeting(shown.def, shown.text)
+    .Some(weathrz.hud.Greeting { icon: shown.def.nerd_icon, text: shown.text, short })
+}
+
+/// All of `--line` and `--json`: the text to print, or the message why there is none. `settings`
+/// must be at the configured place.
+pub fn one_shot(
+    cli: weathrz.cli.Cli, config: weathrz.config.Config, settings: weathrz.events.EventSettings, clock: weathrz.clock.Clock,
+) -> Result<str, str> needs { weathrz.http.Http, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let reading = Reading { weather: simulated(cli.simulate ?? .Clear, cli.night) }
+    if cli.simulate is .None {
+        match fetch(config) {
+            .Ok(fetched) => { reading = fetched.clone() }
+            .Err(message) => return .Err(message.clone())
+        }
+    }
+    let now = clock.now()
+    let today = greeting(now, settings)
+    if !cli.json { return .Ok(compose(reading, config, today)) }
+    let now_utc = clock.now_utc()
+    let at = config.location.clone()
+    let sky = Sky {
+        now: weathrz.details.local_now(reading.weather, now, now_utc),
+        sun: weathrz.details.provider_or_computed(reading.weather, at.latitude, at.longitude, now, now_utc),
+        moon_phase: weathrz.astro.moon_phase(now_utc),
+    }
+    .Ok(json(reading, at, sky, if today is .Some(shown) { .Some(shown.text.clone()) } else { .None }))
+}
+
+@derive(std.Json)
+priv struct JsonHour {
+    from: str
+    condition: str
+    probability_pct: Option<u8>
+    precipitation_mm: f64
+}
+
+/// What scripts get: metric whatever the display units are. The names are a promise to them.
+@derive(std.Json)
+priv struct JsonReading {
+    place: Option<str>
+    latitude: Option<f64>
+    longitude: Option<f64>
+    reading_time: str
+    age_secs: Option<u64>
+    condition: str
+    temperature_c: f64
+    feels_like_c: Option<f64>
+    humidity_pct: Option<f64>
+    wind_kmh: f64
+    wind_from_deg: f64
+    wind_from: str
+    precipitation_mm: f64
+    uv_index: Option<f64>
+    is_day: bool
+    sunrise: Option<str>
+    sunset: Option<str>
+    moon_phase: Option<f64>
+    moon: Option<str>
+    greeting: Option<str>
+    hours: Vec<JsonHour>
+}
+
+/// The sky over the place, for `json`. `now` is the time there.
+@derive(Copy)
+pub struct Sky {
+    pub now: weathrz.time.Civil
+    pub sun: Option<weathrz.details.SunTimes>
+    pub moon_phase: f64
+}
+
+priv fn tenths(value: f64) -> f64 { (value * 10.0).round() / 10.0 }
+priv fn some_tenths(value: Option<f64>) -> Option<f64> { if value is .Some(x) { .Some(tenths(x)) } else { .None } }
+
+priv fn json_hour(hour: weathrz.details.HourAhead) -> JsonHour {
+    JsonHour {
+        from: "${hour.start.date()}T${hour.start.tod().hhmm()}",
+        condition: weathrz.text.condition(weathrz.weather.WeatherCondition.from_wmo(hour.point.code)),
+        probability_pct: hour.point.probability,
+        precipitation_mm: tenths(hour.point.precipitation),
+    }
+}
+
+/// The reading as JSON for `--json`. A hidden location is left out.
+pub fn json(reading: Reading, location: weathrz.config.Location, sky: Sky, greeting: Option<str>) -> str {
+    let weather = reading.weather
+    let shown = !location.hide
+    std.json.encode_pretty(JsonReading {
+        place: if shown { location.city.clone() } else { .None },
+        latitude: if shown { .Some(location.latitude) } else { .None },
+        longitude: if shown { .Some(location.longitude) } else { .None },
+        reading_time: weather.timestamp.clone(),
+        age_secs: reading.age_secs,
+        condition: weathrz.text.condition(weather.condition),
+        temperature_c: tenths(weather.temperature),
+        feels_like_c: some_tenths(weather.feels_like),
+        humidity_pct: some_tenths(weather.humidity),
+        wind_kmh: tenths(weathrz.weather.ms_to_kmh(weather.wind_speed)),
+        wind_from_deg: tenths(weather.wind_direction),
+        wind_from: weathrz.details.compass(weather.wind_direction),
+        precipitation_mm: tenths(weather.precipitation),
+        uv_index: some_tenths(weather.uv_index),
+        is_day: weather.sun.is_day,
+        sunrise: if sky.sun is .Some(sun) { .Some(sun.rise.hhmm()) } else { .None },
+        sunset: if sky.sun is .Some(sun) { .Some(sun.set.hhmm()) } else { .None },
+        moon_phase: .Some((sky.moon_phase * 1000.0).round() / 1000.0),
+        moon: .Some(weathrz.details.moon_name(sky.moon_phase)),
+        greeting: greeting.clone(),
+        hours: [json_hour(hour) for hour in weathrz.details.hours_ahead(weather, sky.now)],
+    })
+}

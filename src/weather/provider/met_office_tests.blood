@@ -1,0 +1,155 @@
+namespace weathrz.weather
+
+const GREENWICH: WeatherLocation = WeatherLocation { latitude: 51.48, longitude: 0.0 }
+const MO_HOURS: str = "{\"feelsLikeTemperature\":31.0,\"mslp\":101000,\"precipitationRate\":0.0,\"probOfPrecipitation\":10.0,\"screenDewPointTemperature\":22.0,\"screenRelativeHumidity\":78.5,\"screenTemperature\":30.0,\"significantWeatherCode\":1,\"time\":\"2026-10-14T09:00Z\",\"uvIndex\":6,\"visibility\":10000,\"windDirectionFrom10m\":90,\"windGustSpeed10m\":5.0,\"windSpeed10m\":3.0}"
+const MO_KEY: str = "secret-key-value"
+
+priv fn met_office_body(parameters: str = "") -> str {
+    "{\"type\":\"FeatureCollection\",\"features\":[{\"type\":\"Feature\",\"geometry\":{\"type\":\"Point\",\"coordinates\":[0.0,51.48,10.0]},\"properties\":{\"location\":{\"name\":\"Greenwich\"},\"requestPointDistance\":100.0,\"modelRunDate\":\"2026-10-14T08:00Z\",\"timeSeries\":[$MO_HOURS]}}],\"parameters\":[{$parameters}]}"
+}
+
+priv fn met_office_reply(parameters: str = "") -> MetOfficeReply fails { std.json.Bad } {
+    std.json.decode<MetOfficeReply>(met_office_body(parameters))?
+}
+
+priv fn october(hour: u32, minute: u32) -> weathrz.time.Utc {
+    weathrz.time.Civil.of(2026, 10, 14, hour, minute).to_utc(0)
+}
+
+const MO_UNITS: WeatherUnits = WeatherUnits { temperature: .Celsius, wind_speed: .Ms, precipitation: .Mm }
+
+test "the current hour of a Met Office forecast is read" {
+    let data = read_met_office(met_office_reply()?, MO_UNITS, october(9, 30))?
+    assert data.humidity == .Some(78.5)
+    assert data.condition == .PartlyCloudy
+    assert data.timestamp == "2026-10-14T09:00Z"
+    assert data.temperature == 30.0 && data.wind_speed == 3.0 && data.wind_direction == 90.0
+    assert data.attribution == "Data supplied by the Met Office"
+}
+
+test "a forecast that does not reach the present is no data" {
+    let reply = met_office_reply()?
+    assert met_office_hour(reply, october(9, 0)) is .Some(_)
+    assert met_office_hour(reply, october(10, 0)) is .Some(_)
+    assert met_office_hour(reply, october(8, 59)) is .None
+    assert try { read_met_office(reply, MO_UNITS, october(10, 1))? } == .Err(.NoData)
+}
+
+test "a Met Office field in another unit is refused" {
+    let described = "\"screenTemperature\":{\"type\":\"Parameter\",\"description\":\"Air\",\"unit\":{\"label\":\"degrees Celsius\",\"symbol\":{\"value\":\"C\",\"type\":\"x\"}}}"
+    assert read_met_office(met_office_reply(described)?, MO_UNITS, october(9, 30))?.temperature == 30.0
+    let kelvin = met_office_reply(described.replace("degrees Celsius", "kelvin"))?
+    assert try { read_met_office(kelvin, MO_UNITS, october(9, 30))? } == .Err(.NoData)
+}
+
+test "the Met Office key comes from the environment first and must be plain text" {
+    let config = weathrz.config.MetOfficeConfig { api_key: "from-file" }
+    provide { std.sys.Env.Test } {
+        assert met_office_key(config)? == "from-file"
+        assert try { met_office_key(weathrz.config.MetOfficeConfig {})? }
+            == .Err(.InvalidApiKey("API key is empty for Met Office Provider"))
+        assert try { met_office_key(weathrz.config.MetOfficeConfig { api_key: "a\nb" })? }
+            == .Err(.InvalidApiKey("Only visible ASCII characters (32-127) are permitted"))
+        std.sys.Env.Test.set("MET_OFFICE_API_KEY", "from-env")
+        assert met_office_key(config)? == "from-env"
+        std.sys.Env.Test.set("MET_OFFICE_API_KEY", "")
+        assert try { met_office_key(config)? } is .Err(_)
+    }
+}
+
+test "a refused Met Office request never shows the key" {
+    let config = weathrz.config.MetOfficeConfig { api_key: MO_KEY.clone() }
+    provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Clock.Fixed, weathrz.http.Http.Canned([("metoffice", 401, "")]) } {
+        let got = try { fetch_met_office(GREENWICH, METRIC, config)? }
+        let url = "https://data.hub.api.metoffice.gov.uk/sitespecific/v0/point/hourly?latitude=51.48&longitude=0&includeLocationName=true&dataSource=BD1"
+        assert !url.contains(MO_KEY)
+        assert got == .Err(.Network(.Http { url, status: 401 }))
+    }
+}
+
+test "the Met Office reading takes its sun and moon from the Naval Observatory" {
+    // The test clock starts at midnight on 1 January 1970.
+    let body = met_office_body().replace("2026-10-14T09:00Z", "1970-01-01T00:00Z")
+    let config = weathrz.config.MetOfficeConfig { api_key: MO_KEY.clone(), data_source: "" }
+    let replies: Vec<(str, u64, str)> = [("dataSource=BD1", 200, body), ("usno.navy.mil", 200, NAVAL_BODY.clone())]
+    provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Clock.Test, weathrz.http.Http.Canned(move replies) } {
+        let data = fetch_met_office(GREENWICH, MO_UNITS, config)?
+        assert data.moon_phase == .Some(0.65)
+        assert data.sun.rise == .Some(weathrz.time.Tod.of(8, 6))
+        assert !data.sun.is_day
+        assert data.temperature == 30.0
+    }
+}
+
+/// Answers like `Http.Canned` and counts the forecast requests.
+priv layer weathrz.http.Http.CountForecasts(move count: Shared<Atomic<u64>>, move body: str): weathrz.http.Http {
+    fn fetch(req: weathrz.http.Request) -> weathrz.http.Response fails { weathrz.http.Error } {
+        if req.url.contains("usno") { return weathrz.http.Response { status: 200, body: NAVAL_BODY.clone() } }
+        let _ = count.with { n => n.fetch_add(1, std.sync.Ordering.SeqCst) }
+        weathrz.http.Response { status: 200, body: body.clone() }
+    }
+}
+
+priv fn total(count: Shared<Atomic<u64>>) -> u64 { count.with { n => n.load(std.sync.Ordering.SeqCst) } }
+
+priv fn forecast_for(location: WeatherLocation, source: str = "BD1") -> WeatherData
+    needs { weathrz.http.Http, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { weathrz.error.WeatherError }
+{
+    let config = weathrz.config.MetOfficeConfig { api_key: MO_KEY.clone(), data_source: source.clone() }
+    fetch_current(location, MO_UNITS, .MetOffice, config, true)?
+}
+
+test "one Met Office forecast serves its place until it runs out" {
+    let count = Shared.new_atomic<u64>(0)
+    defer Shared.release(move count)
+    let body = met_office_body().replace("2026-10-14T09:00Z", "1970-01-01T00:00Z")
+    provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Clock.Test, weathrz.http.Http.CountForecasts(count.share(), move body) } {
+        std.sys.Env.Test.set("HOME", "/home/u")
+        assert forecast_for(GREENWICH)?.temperature == 30.0
+        std.sys.Clock.Test.advance(std.time.seconds(300))
+        assert forecast_for(GREENWICH)?.temperature == 30.0
+        assert total(count) == 1
+
+        assert forecast_for(WeatherLocation { latitude: 55.95, longitude: -3.19 })?.temperature == 30.0
+        assert total(count) == 2
+        forecast_for(GREENWICH, "BD2")?
+        assert total(count) == 3
+
+        // Past the only hour in it, the saved forecast is dropped and a new one is asked for.
+        std.sys.Clock.Test.advance(std.time.seconds(3600))
+        assert try { forecast_for(GREENWICH, "BD2")? } == .Err(.Data(.NoData))
+        assert total(count) == 4
+
+        for file in std.sys.Fs.list("/home/u/.cache/weathrz")? {
+            let text = std.sys.Fs.read_text("/home/u/.cache/weathrz/${file.name}")?
+            assert !text.contains(MO_KEY) && !text.contains("Greenwich")
+        }
+    }
+}
+
+test "a saved Met Office forecast is renewed after an hour" {
+    let count = Shared.new_atomic<u64>(0)
+    defer Shared.release(move count)
+    let hours: Vec<str> = []
+    for hour in 0..4 { hours.push(MO_HOURS.replace("2026-10-14T09:00Z", "1970-01-01T0$hour:00Z")) }
+    let body = met_office_body().replace(MO_HOURS, weathrz.util.join(hours, ","))
+    provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Clock.Test, weathrz.http.Http.CountForecasts(count.share(), move body) } {
+        std.sys.Env.Test.set("HOME", "/home/u")
+        forecast_for(GREENWICH)?
+        std.sys.Clock.Test.advance(std.time.seconds(3599))
+        forecast_for(GREENWICH)?
+        assert total(count) == 1
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        forecast_for(GREENWICH)?
+        assert total(count) == 2
+    }
+}
+
+@tag("live")
+@skip("needs the network")
+test "the Met Office refuses a made-up key" {
+    let config = weathrz.config.MetOfficeConfig { api_key: "not-a-real-key" }
+    provide { std.sys.Host, weathrz.http.Http.Curl } {
+        assert try { fetch_met_office(GREENWICH, METRIC, config)? } is .Err(.Network(.Http { status: 401, .. }))
+    }
+}

@@ -1,0 +1,221 @@
+/// The colour of everything in the scene, for one theme by day or by night.
+namespace weathrz.theme
+
+/// The palette names a theme file may use for its colours.
+pub const SLOT_NAMES: [str; 15] = [
+    "fg",
+    "muted",
+    "subtle",
+    "red",
+    "orange",
+    "yellow",
+    "green",
+    "green_dark",
+    "cyan",
+    "blue",
+    "blue_dark",
+    "magenta",
+    "brown",
+    "brown_dark",
+    "tan",
+]
+
+/// Everything a theme can colour, with how many shades it takes.
+pub const ELEMENTS: [(str, u64); 43] = [
+    ("roof", 1),
+    ("wood", 1),
+    ("door", 1),
+    ("window", 1),
+    ("trim", 1),
+    ("path", 1),
+    ("grass", 1),
+    ("grass_alt", 1),
+    ("soil", 1),
+    ("flowers", 4),
+    ("tree", 1),
+    ("fence", 1),
+    ("mailbox", 1),
+    ("sun", 1),
+    ("moon", 1),
+    ("shooting_star", 1),
+    ("birds", 1),
+    ("stars", 2),
+    ("clouds", 3),
+    ("rain_near", 4),
+    ("rain_far", 1),
+    ("rain_splash", 1),
+    ("snow", 2),
+    ("fog", 3),
+    ("lightning", 2),
+    ("fireflies", 4),
+    ("airplane", 5),
+    ("smoke", 3),
+    ("leaves", 6),
+    ("pumpkin", 3),
+    ("bats", 1),
+    ("hud_greeting", 1),
+    ("witch", 3),
+    ("hud_humidity", 1),
+    ("aqi", 6),
+    ("hud", 1),
+    ("hud_condition", 1),
+    ("hud_temp", 1),
+    ("hud_wind", 1),
+    ("hud_precip", 1),
+    ("hud_location", 1),
+    ("hud_offline", 1),
+    ("attribution", 1),
+]
+
+@derive(Copy, Eq)
+pub struct ElementColors {
+    pub roof: weathrz.render.Color
+    pub wood: weathrz.render.Color
+    pub door: weathrz.render.Color
+    pub window: weathrz.render.Color
+    pub trim: weathrz.render.Color
+    pub path: weathrz.render.Color
+    pub grass: weathrz.render.Color
+    pub grass_alt: weathrz.render.Color
+    pub soil: weathrz.render.Color
+    pub flowers: [weathrz.render.Color; 4]
+    pub tree: weathrz.render.Color
+    pub fence: weathrz.render.Color
+    pub mailbox: weathrz.render.Color
+    pub sun: weathrz.render.Color
+    pub moon: weathrz.render.Color
+    pub shooting_star: weathrz.render.Color
+    pub birds: weathrz.render.Color
+    pub stars: [weathrz.render.Color; 2]
+    pub clouds: [weathrz.render.Color; 3]
+    pub rain_near: [weathrz.render.Color; 4]
+    pub rain_far: weathrz.render.Color
+    pub rain_splash: weathrz.render.Color
+    pub snow: [weathrz.render.Color; 2]
+    pub fog: [weathrz.render.Color; 3]
+    pub lightning: [weathrz.render.Color; 2]
+    pub fireflies: [weathrz.render.Color; 4]
+    pub airplane: [weathrz.render.Color; 5]
+    pub smoke: [weathrz.render.Color; 3]
+    pub leaves: [weathrz.render.Color; 6]
+    pub pumpkin: [weathrz.render.Color; 3]
+    pub bats: weathrz.render.Color
+    pub hud_greeting: weathrz.render.Color
+    pub witch: [weathrz.render.Color; 3]
+    pub hud_humidity: weathrz.render.Color
+    pub aqi: [weathrz.render.Color; 6]
+    pub hud: weathrz.render.Color
+    pub hud_condition: weathrz.render.Color
+    pub hud_temp: weathrz.render.Color
+    pub hud_wind: weathrz.render.Color
+    pub hud_precip: weathrz.render.Color
+    pub hud_location: weathrz.render.Color
+    pub hud_offline: weathrz.render.Color
+    pub attribution: weathrz.render.Color
+    pub palette: [weathrz.render.Color; 15]
+}
+
+@derive(Copy, Eq)
+pub struct ThemeColors {
+    pub day: ElementColors
+    pub night: ElementColors
+}
+
+pub fn ThemeColors.for_time(t: ThemeColors, is_day: bool) -> ElementColors { if is_day { t.day } else { t.night } }
+
+/// Builds the set by asking for each element's shades; `shades` answers as many as `ELEMENTS` says.
+pub fn ElementColors.from_lookup(shades: str -> Vec<weathrz.render.Color>) -> ElementColors {
+    let roof = shades("roof")
+    let wood = shades("wood")
+    let door = shades("door")
+    let window = shades("window")
+    let trim = shades("trim")
+    let path = shades("path")
+    let grass = shades("grass")
+    let grass_alt = shades("grass_alt")
+    let soil = shades("soil")
+    let flowers = shades("flowers")
+    let tree = shades("tree")
+    let fence = shades("fence")
+    let mailbox = shades("mailbox")
+    let sun = shades("sun")
+    let moon = shades("moon")
+    let shooting_star = shades("shooting_star")
+    let birds = shades("birds")
+    let stars = shades("stars")
+    let clouds = shades("clouds")
+    let rain_near = shades("rain_near")
+    let rain_far = shades("rain_far")
+    let rain_splash = shades("rain_splash")
+    let snow = shades("snow")
+    let fog = shades("fog")
+    let lightning = shades("lightning")
+    let fireflies = shades("fireflies")
+    let airplane = shades("airplane")
+    let smoke = shades("smoke")
+    let leaves = shades("leaves")
+    let pumpkin = shades("pumpkin")
+    let bats = shades("bats")
+    let hud_greeting = shades("hud_greeting")
+    let witch = shades("witch")
+    let hud_humidity = shades("hud_humidity")
+    let aqi = shades("aqi")
+    let hud = shades("hud")
+    let hud_condition = shades("hud_condition")
+    let hud_temp = shades("hud_temp")
+    let hud_wind = shades("hud_wind")
+    let hud_precip = shades("hud_precip")
+    let hud_location = shades("hud_location")
+    let hud_offline = shades("hud_offline")
+    let attribution = shades("attribution")
+    ElementColors {
+        roof: roof[0],
+        wood: wood[0],
+        door: door[0],
+        window: window[0],
+        trim: trim[0],
+        path: path[0],
+        grass: grass[0],
+        grass_alt: grass_alt[0],
+        soil: soil[0],
+        flowers: [flowers[0], flowers[1], flowers[2], flowers[3]],
+        tree: tree[0],
+        fence: fence[0],
+        mailbox: mailbox[0],
+        sun: sun[0],
+        moon: moon[0],
+        shooting_star: shooting_star[0],
+        birds: birds[0],
+        stars: [stars[0], stars[1]],
+        clouds: [clouds[0], clouds[1], clouds[2]],
+        rain_near: [rain_near[0], rain_near[1], rain_near[2], rain_near[3]],
+        rain_far: rain_far[0],
+        rain_splash: rain_splash[0],
+        snow: [snow[0], snow[1]],
+        fog: [fog[0], fog[1], fog[2]],
+        lightning: [lightning[0], lightning[1]],
+        fireflies: [fireflies[0], fireflies[1], fireflies[2], fireflies[3]],
+        airplane: [airplane[0], airplane[1], airplane[2], airplane[3], airplane[4]],
+        smoke: [smoke[0], smoke[1], smoke[2]],
+        leaves: [leaves[0], leaves[1], leaves[2], leaves[3], leaves[4], leaves[5]],
+        pumpkin: [pumpkin[0], pumpkin[1], pumpkin[2]],
+        bats: bats[0],
+        hud_greeting: hud_greeting[0],
+        witch: [witch[0], witch[1], witch[2]],
+        hud_humidity: hud_humidity[0],
+        aqi: [aqi[0], aqi[1], aqi[2], aqi[3], aqi[4], aqi[5]],
+        hud: hud[0],
+        hud_condition: hud_condition[0],
+        hud_temp: hud_temp[0],
+        hud_wind: hud_wind[0],
+        hud_precip: hud_precip[0],
+        hud_location: hud_location[0],
+        hud_offline: hud_offline[0],
+        attribution: attribution[0],
+        palette: [weathrz.render.Color.Reset; 15],
+    }
+}
+
+pub fn ElementColors.with_palette(c: ElementColors, palette: [weathrz.render.Color; 15]) -> ElementColors {
+    ElementColors { palette, ..c }
+}

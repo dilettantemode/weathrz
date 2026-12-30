@@ -1,0 +1,77 @@
+/// Wisps of fog that hang over the ground and fade.
+namespace weathrz.animation
+
+const FOG_ROWS: u16 = 15
+const FOG_MARGIN: f32 = 5.0
+const FOG_STROKES: [u32; 4] = ['.', ',', '-', '~']
+
+@derive(Copy)
+struct FogWisp { x: f32, y: f32, speed_x: f32, character: u32, shade: u64, age: u32, max_age: u32 }
+
+pub struct Fog {
+    priv wisps: Vec<FogWisp>
+    priv intensity: weathrz.weather.FogIntensity
+    priv since_spawn: u32
+}
+
+pub fn Fog.new(_width: u16, _height: u16, intensity: weathrz.weather.FogIntensity) -> Fog {
+    Fog { wisps: [], intensity, since_spawn: 0 }
+}
+
+priv fn new_wisp(size: Size, mut rng: weathrz.rng.Rng) -> FogWisp {
+    let top = weathrz.util.less16(weathrz.scene.ground_y(size.height), FOG_ROWS)
+    let x = rng.unit() * size.width.to_f32()
+    let y = top.to_f32() + rng.unit() * FOG_ROWS.to_f32()
+    let character = FOG_STROKES[(rng.next_u32() % 4).to_u64()]
+    let shade = (rng.next_u32() % 3).to_u64()
+    let speed_x = (rng.unit() - 0.5) * 0.15
+    FogWisp { x, y, speed_x, character, shade, age: 0, max_age: 100 + rng.next_u32() % 200 }
+}
+
+priv fn wisp_lasts(wisp: FogWisp, width: u16) -> bool {
+    wisp.age < wisp.max_age && wisp.x >= -FOG_MARGIN && wisp.x < width.to_f32() + FOG_MARGIN
+}
+
+pub impl System for Fog {
+    fn id(s: Self) -> str { "fog" }
+
+    fn layer(s: Self) -> RenderLayer { .Foreground }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool { ctx.conditions.is_foggy }
+
+    fn on_resize(mut s: Self, size: Size) {
+        let bottom = size.height.to_f32()
+        s.wisps.retain { w => wisp_lasts(w, size.width) && w.y >= 0.0 && w.y < bottom }
+    }
+
+    fn on_fog_intensity(mut s: Self, intensity: weathrz.weather.FogIntensity) { s.intensity = intensity }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {
+        for wisp in mut s.wisps {
+            wisp.x += wisp.speed_x
+            wisp.age += 1
+        }
+        let width = ctx.size.width
+        s.wisps.retain { w => wisp_lasts(w, width) }
+
+        let (per_column, wait): (f32, u32) = match s.intensity {
+            .Light => (0.3, 4)
+            .Medium => (0.6, 2)
+            .Heavy => (1.0, 1)
+        }
+        let most = (width.to_f32() * per_column).to_u64()
+        s.since_spawn += 1
+        if s.since_spawn < wait || s.wisps.len() >= most { return }
+        s.since_spawn = 0
+        s.wisps.push(new_wisp(ctx.size, mut rng))
+        if s.wisps.len() < most { s.wisps.push(new_wisp(ctx.size, mut rng)) }
+    }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        for wisp in s.wisps {
+            let .Some((x, y)) = cell_under(wisp.x, wisp.y) else { continue }
+            let ch = weathrz.glyphs.swap(ctx.state.glyphs, .Fog, wisp.character)
+            r.render_char_in_front(x, y, ch, ctx.colors.fog[wisp.shade])
+        }
+    }
+}

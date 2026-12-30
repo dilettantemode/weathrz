@@ -1,0 +1,356 @@
+namespace weathrz.config
+
+/// Reads `text` from a file, the way the user's own is read.
+priv fn loaded(text: str) -> Config fails { weathrz.error.ConfigError } {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write_atomic("/config.toml", std.bytes.of_str(text)) ?? ()
+        Config.load_from("/config.toml")?
+    }
+}
+
+priv fn failure(result: Result<Config, weathrz.error.ConfigError>) -> str {
+    match result { .Ok(_) => "none", .Err(e) => e.kind() }
+}
+
+/// The settings after the environment had its say.
+priv fn with_vars(config: Config, vars: [(str, str)]) -> Config fails { weathrz.error.ConfigError } {
+    provide { std.sys.Env.Test } {
+        for pair in vars { std.sys.Env.Test.set(pair.0, pair.1) }
+        with_env(config.clone())?
+    }
+}
+
+priv fn at(latitude: f64, longitude: f64) -> Config {
+    Config { location: Location { latitude, longitude, auto: false } }
+}
+
+test "coordinates are read" {
+    let places: [(f64, f64); 9] = [
+        (52.52, 13.41), (-33.8688, 151.2093), (40.7128, -74.006), (35.6762, 139.6503), (51.5074, -0.1278),
+        (48.8566, 2.3522), (90.0, 180.0), (0.0, 0.0), (53.9, 27.5667),
+    ]
+    for place in places {
+        let text = "[location]\nlatitude = ${weathrz.util.plain(place.0)}\nlongitude = ${weathrz.util.plain(place.1)}\n"
+        for config in [Config.parse(text)?, loaded(text)?] {
+            assert config.location.latitude == place.0
+            assert config.location.longitude == place.1
+            assert !config.location.auto
+        }
+    }
+}
+
+test "whole numbers and extra blanks are fine" {
+    let config = loaded("\n  [location]  \n\n  latitude  =  48.8566  \n  longitude  =  2  \n\n")?
+    assert config.location.latitude == 48.8566
+    assert config.location.longitude == 2.0
+}
+
+test "a file that is not there is a read error without a guess" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        assert failure(try { Config.load_from("/nonexistent.toml")? }) == "ReadError"
+    }
+}
+
+test "broken TOML is a parse error" {
+    assert failure(try { loaded("this is not valid toml {{{{")? }) == "ParseError"
+    assert failure(try { loaded("[[[[invalid toml\n")? }) == "ParseError"
+}
+
+test "a location without coordinates is Berlin, and no longer automatic" {
+    let config = loaded("[location]\n# nothing here\n")?
+    assert config.location.latitude == 52.52
+    assert config.location.longitude == 13.41
+    assert !config.location.auto
+    assert Config.parse("")?.location.auto
+    assert Config.parse("[location]\nauto = true\n")?.location.auto
+}
+
+test "one coordinate alone gets Berlin's other one and a warning" {
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.write_atomic("/lon.toml", std.bytes.of_str("[location]\nlongitude = 13.5\n"))?
+        let config = Config.load_from("/lon.toml")?
+        assert config.location.latitude == DEFAULT_LATITUDE
+        assert config.location.longitude == 13.5
+        std.sys.Fs.write_atomic("/lat.toml", std.bytes.of_str("[location]\nlatitude = 52.4\n"))?
+        let config = Config.load_from("/lat.toml")?
+        assert config.location.latitude == 52.4
+        assert config.location.longitude == DEFAULT_LONGITUDE
+        assert std.sys.Stdio.Capture.stderr_text()?
+            == "Warning: longitude is set but latitude is missing, defaulting latitude to 52.52 (Berlin).\nWarning: latitude is set but longitude is missing, defaulting longitude to 13.41 (Berlin).\n"
+    }
+}
+
+test "a blank theme is the default one" {
+    assert Config { theme: "   " }.theme_name() == "default"
+    assert Config { theme: "retro" }.theme_name() == "retro"
+}
+
+test "coordinates off the globe are refused" {
+    let latitude = try { validate(at(91.0, 0.0))? }
+    assert latitude is .Err(e) && e.kind() == "InvalidLatitude"
+    let latitude = try { validate(at(-91.0, 0.0))? }
+    assert latitude is .Err(e) && e.kind() == "InvalidLatitude"
+    let longitude = try { validate(at(0.0, 181.0))? }
+    assert longitude is .Err(e) && e.kind() == "InvalidLongitude"
+    let longitude = try { validate(at(0.0, -181.0))? }
+    assert longitude is .Err(e) && e.kind() == "InvalidLongitude"
+    assert try { validate(at(52.52, 13.41))? } is .Ok(_)
+}
+
+test "units" {
+    let config = Config.parse("[location]\nlatitude = 0.0\nlongitude = 0.0\n")?
+    assert config.units.temperature is .Celsius
+    assert config.units.wind_speed is .Kmh
+    assert config.units.precipitation is .Mm
+    let config = Config.parse("[units]\ntemperature = \"fahrenheit\"\nwind_speed = \"mph\"\nprecipitation = \"inch\"\n")?
+    assert config.units.temperature is .Fahrenheit
+    assert config.units.wind_speed is .Mph
+    assert config.units.precipitation is .Inch
+    assert failure(try { Config.parse("[units]\nwind_speed = \"knots\"\n")? }) == "ParseError"
+}
+
+test "how the place is shown" {
+    assert loaded("[location]\nlatitude = 52.52\nlongitude = 13.41\n")?.location.display is .Coordinates
+    assert Config.parse("[location]\ndisplay = \"coordinates\"\n")?.location.display is .Coordinates
+    assert Config.parse("[location]\ndisplay = \"city\"\n")?.location.display is .City
+    let mixed = loaded("[location]\nlatitude = 34.0754\nlongitude = -84.2941\ndisplay = \"mixed\"\n")?
+    assert mixed.location.display is .Mixed
+    assert mixed.location.city is .None
+}
+
+test "the city's name" {
+    let config = loaded("[location]\nlatitude = 53.9\nlongitude = 27.5667\nauto = false\ncity = \"Minsk\"\ndisplay = \"city\"\n")?
+    assert config.location.city == .Some("Minsk")
+    assert config.location.display is .City
+    assert !config.location.auto
+    assert Config.parse("[location]\nlatitude = 0.0\nlongitude = 0.0\n")?.location.city is .None
+}
+
+test "the network check of the place is off unless asked for" {
+    assert !Config.parse("[location]\nlatitude = -6.2088\nlongitude = 106.8456\n")?.location.ip_check
+    assert !Location {}.ip_check
+    assert Config.parse("[location]\nlatitude = -6.2088\nlongitude = 106.8456\nip_check = true\n")?.location.ip_check
+}
+
+test "the language of the city's name" {
+    assert loaded("[location]\nlatitude = 52.52\nlongitude = 13.41\n")?.location.city_name_language == "en"
+    for language in ["auto", "en", "ru"] {
+        let config = loaded("[location]\nlatitude = 55.7558\nlongitude = 37.6173\ndisplay = \"city\"\ncity_name_language = \"$language\"\n")?
+        assert config.location.city_name_language == language
+        assert config.location.display is .City
+    }
+}
+
+test "the environment sets the coordinates" {
+    let latitude = with_vars(Config {}, [(ENV_LATITUDE, "48.8566")])?
+    assert latitude.location.latitude == 48.8566
+    assert !latitude.location.auto
+    let longitude = with_vars(Config {}, [(ENV_LONGITUDE, " 2.3522 ")])?
+    assert longitude.location.longitude == 2.3522
+    assert !longitude.location.auto
+    let both = with_vars(Config {}, [(ENV_LATITUDE, "35.6762"), (ENV_LONGITUDE, "139.6503")])?
+    assert both.location.latitude == 35.6762
+    assert both.location.longitude == 139.6503
+    assert !both.location.auto
+    assert with_vars(Config {}, [])?.location.auto
+}
+
+test "a wrong coordinate in the environment is refused" {
+    assert failure(try { with_vars(Config {}, [(ENV_LATITUDE, "not-a-number")])? }) == "InvalidEnvVar"
+    assert failure(try { with_vars(Config {}, [(ENV_LONGITUDE, "abc")])? }) == "InvalidEnvVar"
+    assert failure(try { with_vars(Config {}, [(ENV_LONGITUDE, "")])? }) == "InvalidEnvVar"
+}
+
+test "the environment wins over the file" {
+    let file = loaded("[location]\nlatitude = 52.52\nlongitude = 13.41\nauto = false\n")?
+    let config = with_vars(file, [(ENV_LATITUDE, "-33.8688"), (ENV_LONGITUDE, "151.2093")])?
+    assert config.location.latitude == -33.8688
+    assert config.location.longitude == 151.2093
+    assert !config.location.auto
+}
+
+test "the config folder is the app's own, or upstream's until that exists" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/home/.config/weathr")?
+        assert config_in("/home/.config") == "/home/.config/weathrz/config.toml"
+        std.sys.Fs.write_atomic("/home/.config/weathr/config.toml", [])?
+        assert config_in("/home/.config") == "/home/.config/weathr/config.toml"
+        std.sys.Fs.make_dir_all("/home/.config/weathrz")?
+        std.sys.Fs.write_atomic("/home/.config/weathrz/config.toml", [])?
+        assert config_in("/home/.config") == "/home/.config/weathrz/config.toml"
+    }
+}
+
+test "themes and own days are beside the config" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/me")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "/xdg")
+        assert settings_root(.Linux) == .Some("/xdg")
+        assert settings_root(.MacOs) == .Some("/home/me/Library/Application Support")
+        std.sys.Env.Test.set("XDG_CONFIG_HOME", "not/absolute")
+        assert settings_root(.Linux) == .Some("/home/me/.config")
+        assert (themes_dir() ?? "").ends_with("/weathrz/themes")
+        assert (events_path() ?? "").ends_with("/weathrz/events.toml")
+    }
+}
+
+test "without a file the defaults come with a hint" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("HOME", "/home/me")
+        std.sys.Env.Test.set(ENV_LATITUDE, "95")
+        let path = config_path() ?? ""
+        let config = Config.load()?
+        assert config.location.latitude == 95.0
+        assert std.sys.Stdio.Capture.stderr_text()?
+            == "Warning: Config file not found. Create one at \"$path\" to customize settings.\nTip: Set latitude and longitude in config.toml for more accurate weather.\n"
+        std.sys.Fs.make_dir_all(std.path.parent(path)?)?
+        std.sys.Fs.write_atomic(path, std.bytes.of_str("silent = true\n"))?
+        assert failure(try { Config.load()? }) == "InvalidLatitude"
+        std.sys.Env.Test.set(ENV_LATITUDE, "9.5")
+        assert Config.load()?.silent
+    }
+}
+
+test "without a home there is no config folder" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture } {
+        assert failure(try { Config.load()? }) == "NoConfigDir"
+    }
+}
+
+test "hide takes a list or one name" {
+    assert Config.parse("hide = [\"birds\", \"mailbox\"]")?.hide == ["birds", "mailbox"]
+    let config = Config.parse("hide = \"birds\"\n[location]\nlatitude = 1.0\nlongitude = 2.0\n")?
+    assert config.hide == ["birds"]
+    assert config.location.latitude == 1.0
+    assert Config.parse("")?.hide.is_empty()
+}
+
+test "icons" {
+    let config = Config.parse("icons = \"nerd\"\n[location]\nlatitude = 1.0\nlongitude = 2.0\n")?
+    assert config.icon_mode() is .Ok(.Nerd)
+    assert config.location.latitude == 1.0
+    let config = Config.parse("icons = \"emoji\"\n[location]\nlatitude = 1.0\nlongitude = 2.0\n")?
+    assert config.icon_mode() is .Err(warning)
+        && warning == "icons = \"emoji\" is not valid (use \"ascii\" or \"nerd\"); using \"ascii\""
+    assert config.location.latitude == 1.0
+    assert Config.parse("")?.icon_mode() is .Ok(.Ascii)
+    assert Config {}.icon_mode() is .Ok(.Ascii)
+}
+
+test "newer keys of the wrong type keep the rest" {
+    let config = Config.parse("hide = true\nicons = 1\ntheme = \"gruvbox\"\n[location]\nlatitude = 1.0\nlongitude = 2.0\n")?
+    assert config.location.latitude == 1.0
+    assert config.theme == "gruvbox"
+    assert config.icon_mode() is .Err(_)
+    assert config.hide == ["true"]
+    assert Config.parse("hide = [1, \"birds\"]")?.hide == ["1", "birds"]
+}
+
+test "older keys of the wrong type refuse the file" {
+    for text in [
+        "hide_hud = 1", "silent = \"no\"", "theme = 5", "update_check = \"no\"", "units = 1", "location = 5",
+        "[location]\nlatitude = \"52\"", "[location]\ndisplay = \"map\"", "[location]\nauto = 1",
+        "provider = \"MetOffice\"", "[provider.Nobody]", "[provider]\nOpenMeteo = 1",
+    ] {
+        assert failure(try { Config.parse(text)? }) == "ParseError"
+    }
+}
+
+test "events are on" {
+    let config = Config.parse("")?
+    assert config.events == EventsConfig {}
+    assert config.events.enabled
+    assert Config {}.events.enabled
+    let config = Config.parse("[events]\nenabled = false\ndisable = [\"halloween\"]\n")?
+    assert !config.events.enabled
+    assert config.events.disable == ["halloween"]
+    assert config.events.warnings.is_empty()
+    assert config.events.observances
+    assert !Config.parse("[events]\nobservances = false\n")?.events.observances
+    let config = Config.parse("[events]\nobservances = \"no\"\n")?
+    assert config.events.observances
+    assert config.events.warnings[0].contains("observances")
+    assert Config.parse("[events]\ncountry = \"MY\"\n")?.events.country == "MY"
+    assert Config {}.events.country == ""
+}
+
+test "odd events keep the rest" {
+    let config = Config.parse("[events]\nenabled = \"yes\"\ndisable = \"halloween\"\n[location]\nlatitude = 1.0\nlongitude = 2.0\n")?
+    assert config.location.latitude == 1.0
+    assert config.events.enabled
+    assert config.events.disable == ["halloween"]
+    assert config.events.warnings == ["events.enabled = \"yes\" is not true or false; using true"]
+    let config = Config.parse("events = 1\n[location]\nlatitude = 1.0\nlongitude = 2.0\n")?
+    assert config.location.latitude == 1.0
+    assert config.events.enabled
+    assert config.events.warnings == ["events must be a table like [events]; using the defaults"]
+}
+
+test "the sky's flyers, pace and banner" {
+    assert Config.parse("")?.sky == SkyConfig {}
+    let config = Config.parse("[sky]\nflyers = [\"plane\", \"heli\"]\nevery = 90\nbanner = \"Jakarta\"\n")?
+    assert config.sky.flyers == ["plane", "heli"]
+    assert config.sky.every == .Some("90")
+    assert config.sky.banner == .Some("Jakarta")
+    assert !config.sky.painted
+    assert config.sky.warnings.is_empty()
+    assert Config.parse("[sky]\npainted = true\n")?.sky.painted
+    let odd = Config.parse("[sky]\npainted = \"yes\"\n")?
+    assert !odd.sky.painted
+    assert odd.sky.warnings[0].contains("sky.painted")
+}
+
+test "an odd sky keeps the rest" {
+    let config = Config.parse("sky = 1\n[location]\nlatitude = 1.0\nlongitude = 2.0\n")?
+    assert config.location.latitude == 1.0
+    assert config.sky.warnings == ["sky must be a table like [sky]; using the defaults"]
+    let config = Config.parse("[sky]\nflyers = \"plane\"\nevery = \"busy\"\n")?
+    assert config.sky.flyers == ["plane"]
+    assert config.sky.every == .Some("busy")
+}
+
+test "the sky's characters and specials" {
+    let config = Config.parse("[sky]\ncharacters = [\"ufo\", \"moon-biker\"]\nspecials = 6\n")?
+    assert config.sky.characters == ["ufo", "moon-biker"]
+    assert config.sky.specials == .Some("6")
+    let config = Config.parse("[sky]\ncharacters = \"ufo\"\n")?
+    assert config.sky.characters == ["ufo"]
+    assert config.sky.specials is .None
+}
+
+test "frame rates have defaults and limits" {
+    let place = "[location]\nlatitude = 1.0\nlongitude = 2.0\n"
+    assert Config.parse(place)?.frame_rates() == FrameRates { fps: 30, idle_fps: 5 }
+    assert Config.parse("fps = 15\nidle_fps = 0\n$place")?.frame_rates() == FrameRates { fps: 15, idle_fps: 0 }
+    assert Config.parse("fps = 120\nidle_fps = 2\n$place")?.frame_rates() == FrameRates {
+        fps: 30, idle_fps: 5,
+        warnings: ["fps = 120 is out of range (5-30); using 30", "idle_fps = 2 is out of range (5-30); using 5"],
+    }
+    assert Config.parse("fps = \"fast\"")?.frame_rates() == FrameRates { fps: 30, idle_fps: 5 }
+}
+
+test "trees follow the climate unless one is named" {
+    assert Config.parse("[location]\nlatitude = 1.0\nlongitude = 2.0\n")?.trees_setting() is .Ok(.Auto)
+    assert Config.parse("trees = \"dry\"\n[location]\nlatitude = 1.0\nlongitude = 2.0\n")?.trees_setting() is .Ok(.Fixed(.Dry))
+}
+
+test "the update check is on unless the file says no" {
+    assert Config {}.wants_update_check()
+    assert !Config.parse("update_check = false")?.wants_update_check()
+}
+
+test "providers" {
+    assert Config.parse("")?.provider is .OpenMeteo
+    let config = Config.parse("[provider.MetOffice]\napi_key = \"k\"\n")?
+    assert config.provider is .MetOffice
+    assert config.met_office == MetOfficeConfig { include_location_name: false, api_key: "k", data_source: "BD1" }
+    assert Config {}.met_office.include_location_name
+}
+
+test "an error never shows the API key" {
+    for text in ["[provider.MetOffice]\napi_key = [\"s3cret\"]", "[provider.MetOffice]\napi_key = \"s3cret", "[provider.MetOffice]\napi_key = \"s3cret\"\ndata_source = 5"] {
+        let result = try { Config.parse(text)? }
+        assert result is .Err(e) && !"$e".contains("s3cret") && !e.kind().contains("s3cret")
+        if result is .Err(.Parse(reason)) { assert !reason.contains("s3cret") }
+    }
+}

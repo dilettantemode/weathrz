@@ -1,0 +1,55 @@
+/// The parts of the scene a user may switch off.
+namespace weathrz.hide
+
+pub const HIDEABLE_SYSTEMS: [str; 10] = [
+    "stars", "moon", "sun", "clouds", "fireflies", "birds", "airplanes", "kite", "chimney_smoke", "leaves",
+]
+pub const HIDEABLE_DECORATIONS: [str; 6] = ["tree", "pine_tree", "fence", "mailbox", "pond", "flowers"]
+const ALWAYS_VISIBLE: [str; 5] = ["rain", "snow", "fog", "thunderstorm", "house"]
+
+@derive(Copy, Eq, Show)
+pub struct HiddenDecorations {
+    pub tree: bool = false
+    pub pine_tree: bool = false
+    pub fence: bool = false
+    pub mailbox: bool = false
+    pub pond: bool = false
+    pub flowers: bool = false
+}
+
+@derive(Eq, Show)
+pub struct HideSet {
+    pub systems: Vec<str> = []
+    pub decorations: HiddenDecorations = HiddenDecorations {}
+}
+
+/// The names that can be hidden, and a warning for each one that can't.
+pub fn HideSet.parse(names: Vec<str>) -> (HideSet, Vec<str>) {
+    let set = HideSet {}
+    let warnings: Vec<str> = []
+    for raw in names {
+        let name = raw.trim()
+        if weathrz.util.has(HIDEABLE_SYSTEMS, name) {
+            if !set.systems.contains(name) { set.systems.push(name) }
+            continue
+        }
+        match name {
+            "tree" => { set.decorations.tree = true }
+            "pine_tree" => { set.decorations.pine_tree = true }
+            "fence" => { set.decorations.fence = true }
+            "mailbox" => { set.decorations.mailbox = true }
+            "pond" => { set.decorations.pond = true }
+            "flowers" => { set.decorations.flowers = true }
+            _ => warnings.push(if weathrz.util.has(ALWAYS_VISIBLE, name) {
+                "hide: '$name' is weather data or the scene's anchor and stays visible"
+            } else {
+                let systems = weathrz.util.join(HIDEABLE_SYSTEMS, ", ")
+                let decorations = weathrz.util.join(HIDEABLE_DECORATIONS, ", ")
+                "hide: unknown element '$name' ignored (hideable: $systems, $decorations)"
+            })
+        }
+    }
+    (set, warnings)
+}
+
+pub fn HideSet.hides_system(set: HideSet, id: str) -> bool { set.systems.contains(id) }

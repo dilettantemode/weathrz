@@ -1,0 +1,193 @@
+/// Replays whole frames of the app, from the sky to the cards, against the recordings.
+namespace weathrz.golden.app
+
+/// The real time when a recording starts: 2026-06-01T00:00:00Z.
+const REAL_START_MS: i64 = 1_780_272_000_000
+const NS_PER_MS: u64 = 1_000_000
+
+priv fn spaced(text: str) -> str { text.replace("_", " ") }
+priv fn number(text: str) -> f64 { std.num.parse_f64(text) ?? 0.0 }
+priv fn count(text: str) -> u64 { std.num.parse_u64(text) ?? 0 }
+priv fn listed(text: Option<str>) -> Vec<str> { if text is .Some(words) { words.split(",") } else { [] } }
+
+priv fn moment(text: str) -> weathrz.time.Civil {
+    weathrz.time.Civil.of(count(text[0..4]).to_i32(), count(text[5..7]).to_u32(), count(text[8..10]).to_u32(),
+        count(text[11..13]).to_u32(), count(text[14..16]).to_u32())
+}
+
+priv fn two(n: u32) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// `YYYY-MM-DDTHH:` of a local time.
+priv fn hour_of(at: weathrz.time.Civil) -> str { "${at.year()}-${two(at.month())}-${two(at.day())}T${two(at.hour())}:" }
+
+/// Every scene's clocks, `frame` frames after it began.
+priv fn now_at(s: weathrz.golden.Setup, frame: u64) -> weathrz.app.Now {
+    let ns = frame * weathrz.golden.FRAME_NS
+    let ms = (ns / NS_PER_MS).to_i64()
+    let real = weathrz.time.Utc { ms: REAL_START_MS + ms }
+    match s.get("when") {
+        .Some(when) => {
+            let local = moment(when).plus(ms)
+            weathrz.app.Now { local, utc: local.to_utc(s.real("offset", 0.0).to_i64()), real, ns }
+        }
+        .None => weathrz.app.Now { local: real.to_civil(0), utc: real, real, ns }
+    }
+}
+
+/// `condition,temp,mm,wind_ms,wind_deg,day,moon,humidity,feels,uv,rise,set,offset,outlook,attribution`
+priv fn reading(text: str, now: weathrz.time.Civil) -> weathrz.weather.WeatherData {
+    let p = text.split(",")
+    let outlook: Vec<weathrz.weather.HourPoint> = []
+    let codes: [i32; 5] = [3, 61, 61, 95, 0]
+    let chances: [Option<u8>; 4] = [.Some(90), .Some(35), .None, .Some(70)]
+    let amounts: [f64; 4] = [0.6, 0.0, 3.25, 0.1]
+    for k in 0..(if p[13] == "1" { 10u64 } else { 0 }) {
+        let time = "${hour_of(now.plus(k.to_i64() * weathrz.time.HOUR))}00"
+        outlook.push(weathrz.weather.HourPoint { time, probability: chances[k % 4], code: codes[k % 5], precipitation: amounts[k % 4] })
+    }
+    weathrz.weather.WeatherData {
+        condition: weathrz.weather.WeatherCondition.parse(p[0]).ok() ?? .Clear,
+        temperature: number(p[1]), precipitation: number(p[2]), wind_speed: number(p[3]), wind_direction: number(p[4]),
+        sun: weathrz.weather.CelestialEvents {
+            is_day: p[5] == "1", rise: weathrz.time.Tod.parse(p[10]), set: weathrz.time.Tod.parse(p[11]),
+            utc_offset_secs: .Some(number(p[12]).to_i32()),
+        },
+        moon_phase: .Some(number(p[6])), humidity: .Some(number(p[7])),
+        timestamp: "${hour_of(now)}${two(now.minute())}",
+        attribution: spaced(p[14]), feels_like: .Some(number(p[8])), uv_index: .Some(number(p[9])), outlook,
+    }
+}
+
+priv fn config(s: weathrz.golden.Setup) -> weathrz.config.Config {
+    let base = weathrz.config.Config {}
+    weathrz.config.Config {
+        location: weathrz.config.Location {
+            latitude: s.real("lat", base.location.latitude), longitude: s.real("lon", base.location.longitude),
+            city: if s.get("city") is .Some(city) { .Some(spaced(city)) } else { .None },
+            hide: s.on("hide_location"),
+            display: match s.get("display") ?? "" { "city" => .City, "mixed" => .Mixed, _ => .Coordinates },
+        },
+        hide_hud: s.on("hide_hud"),
+        icons: s.get("icons") ?? "ascii", glyphs: s.get("glyphs") ?? "", trees: s.get("trees") ?? "",
+        units: if (s.get("units") ?? "") == "imperial" { weathrz.weather.IMPERIAL } else { weathrz.weather.METRIC },
+        hide: listed(s.get("hide")),
+        sky: weathrz.config.SkyConfig {
+            painted: s.on("painted"), flyers: listed(s.get("flyers")), characters: listed(s.get("characters")),
+            every: s.get("every"), specials: s.get("specials"),
+            banner: if s.get("banner") is .Some(text) { .Some(spaced(text)) } else { .None },
+        },
+    }
+}
+
+priv fn options(s: weathrz.golden.Setup, config: weathrz.config.Config) -> weathrz.app.Options {
+    let events = match s.get("country") {
+        .Some(code) => weathrz.events.EventSettings.in_country(code)
+        .None => weathrz.events.EventSettings.new()
+    }
+    events.place = .Some(weathrz.events.Place {
+        latitude: config.location.latitude, longitude: config.location.longitude,
+    })
+    events.zone = weathrz.clock.Zone.fixed(s.real("offset", 0.0).to_i64())
+    let (flyers, _) = weathrz.animation.FlyerSettings.from_config(config.sky)
+    flyers.preview = s.get("preview")
+    let (hidden, _) = weathrz.hide.HideSet.parse(config.hide)
+    weathrz.app.Options {
+        simulate: s.get("simulate"), night: s.on("night"), show_leaves: s.on("leaves"), dated: s.get("when") is .Some(_),
+        events, flyers, hidden, kite: s.on("kite"),
+        aqi: if s.get("aqi") is .Some(n) { .Some(count(n).to_u16()) } else { .None },
+    }
+}
+
+priv fn renderer(s: weathrz.golden.Setup) -> weathrz.render.Renderer {
+    let pane = s.size()
+    let support: weathrz.render.ColorSupport = match s.get("support") ?? "" {
+        "none" => .None, "basic" => .Basic, "256" => .Ansi256, _ => .TrueColor
+    }
+    weathrz.render.Renderer.new(pane.width, pane.height, support)
+}
+
+/// One change of a scene's `moves`, right before its frame is drawn.
+priv fn change(
+    mut app: weathrz.app.App, mut r: weathrz.render.Renderer, s: weathrz.golden.Setup, kind: str, value: str,
+    now: weathrz.app.Now, turn: u64,
+) {
+    match kind {
+        "resize" => {
+            let parts = value.split("x")
+            r.resize(count(parts[0]).to_u16(), count(parts[1]).to_u16())
+            let (width, height) = r.size()
+            app.resize(width, height)
+        }
+        "help" => { let _ = app.press('?', false, now) }
+        "details" => { let _ = app.press('i', false, now) }
+        "close" => { let _ = app.press(weathrz.term.ESCAPE, false, now) }
+        "reading" => app.receive(weathrz.updates.Answer { turn, reading: .Weather(reading(value, now.local)) }, .None, now)
+        "failed" | "failed_saved" => {
+            let saved = Option<(weathrz.weather.WeatherData, u64)>.None
+            if kind == "failed_saved" {
+                let age = value.split(",")[0]
+                let data = reading(value[age.len() + 1..].clone(), now.local)
+                saved = .Some((move data, count(age)))
+            }
+            let why = weathrz.error.NetworkError.Http { url: "example.test", status: 503 }
+            app.receive(weathrz.updates.Answer { turn, reading: .WeatherFailed(.Network(why)) }, move saved, now)
+        }
+        "aqi" => app.state.set_air_quality(weathrz.weather.AirQuality { us_aqi: count(value).to_u16(), fetched_at: .Some(now.real) })
+        _ => {}
+    }
+}
+
+/// Plays a scene the way the main loop does. `more` adds frames to record cell by cell.
+pub fn play(s: weathrz.golden.Setup, colors: weathrz.theme.ThemeColors, more: [str]) -> Vec<str> {
+    let config = config(s)
+    let rng = weathrz.rng.Rng.from_seed(s.number("seed", 1))
+    let start = now_at(s, 0)
+    let pane = s.size()
+    let condition: Option<weathrz.weather.WeatherCondition> = match s.get("simulate") {
+        .Some(name) => weathrz.weather.WeatherCondition.parse(name).ok()
+        .None => .None
+    }
+    let app = weathrz.app.App.new(config, options(s, config), condition, colors, pane.width, pane.height, start, mut rng)
+    app.set_help([
+        ("Location", "Jakarta (-6.2088, 106.8456)"), ("From", "config.toml"), ("Version", "golden"),
+    ])
+    let turn = match app.take_asks().weather { .Some(ask) => ask.turn, .None => 0 }
+    if s.get("prompt") is .Some(text) {
+        let p = text.split(",")
+        let check = weathrz.location_check.IpCheck.new((config.location.latitude, config.location.longitude), p[3].clone())
+        check.answered(weathrz.geolocation.GeoLocation { latitude: number(p[1]), longitude: number(p[2]), city: .Some(p[0].clone()) }, 0)
+        app.ip_check = move check
+    }
+    let r = renderer(s)
+    let shots = listed(s.get("shots"))
+    for frame in more { shots.push(frame.clone()) }
+    let moves = (s.get("moves") ?? "").split(";")
+    let out: Vec<str> = []
+    for frame in 0..s.number("frames", 60) {
+        let now = now_at(s, frame)
+        for line in moves {
+            let parts = line.split(":")
+            if parts.len() < 2 || count(parts[0]) != frame { continue }
+            let skipped = parts[0].len() + parts[1].len() + 2
+            change(mut app, mut r, s, parts[1], if skipped > line.len() { "" } else { line[skipped..] }, now, turn)
+        }
+        let (width, height) = r.size()
+        for _ in 1..s.number("ticks", 1) { app.advance_quietly(width, height, mut rng, now) }
+        app.ip_check.poll(now.ns)
+        app.draw_frame(mut r, mut rng, now)
+        let shown = weathrz.golden.shown(r)
+        out.push("$frame ${rng.drawn()} ${weathrz.golden.text_fingerprint(shown)}")
+        if shots.contains("$frame") { out.push("shot $frame ${width}x$height$shown") }
+    }
+    out
+}
+
+/// The scene with the theme its first line names, one of the built-in ones.
+pub fn replay(s: weathrz.golden.Setup) -> Vec<str> { play(s, weathrz.theme.builtin(s.get("theme") ?? "default"), []) }
+
+pub fn main() {
+    provide { std.sys.Host } {
+        let more = listed(std.sys.Env.var("SHOTS"))
+        let _ = weathrz.golden.check_by("app") { s => play(s, weathrz.theme.builtin(s.get("theme") ?? "default"), more) }
+    }
+}

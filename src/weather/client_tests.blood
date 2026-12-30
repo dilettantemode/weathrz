@@ -1,0 +1,65 @@
+namespace weathrz.weather
+
+const TEST_PLACE: WeatherLocation = WeatherLocation { latitude: 52.52, longitude: 13.41 }
+
+priv fn canned_weather(temperature: str) -> str {
+    "{\"current\":{\"time\":\"t\",\"temperature_2m\":$temperature,\"is_day\":1,\"precipitation\":0.0,\"weather_code\":1,\"wind_speed_10m\":2.0,\"wind_direction_10m\":90.0,\"apparent_temperature\":20.0}}"
+}
+
+priv fn fetch_test(fresh: bool) -> WeatherData
+    needs { weathrz.http.Http, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { weathrz.error.WeatherError }
+{
+    fetch_current(TEST_PLACE, METRIC, .OpenMeteo, weathrz.config.MetOfficeConfig {}, fresh)?
+}
+
+test "a saved reading stands in for a request until it is old or a fresh one is asked for" {
+    provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Clock.Test } {
+        std.sys.Env.Test.set("HOME", "/home/u")
+        provide { weathrz.http.Http.Canned([("/forecast", 200, canned_weather("20.0"))]) } {
+            assert fetch_test(false)?.temperature == 20.0
+        }
+        provide { weathrz.http.Http.Canned([("/forecast", 200, canned_weather("25.0"))]) } {
+            assert fetch_test(false)?.temperature == 20.0
+            std.sys.Env.Test.set("CACHE_DISABLED", "1")
+            assert fetch_test(false)?.temperature == 25.0
+            std.sys.Env.Test.unset("CACHE_DISABLED")
+        }
+        provide { weathrz.http.Http.Canned([("/forecast", 200, canned_weather("30.0"))]) } {
+            assert fetch_test(false)?.temperature == 25.0
+            assert fetch_test(true)?.temperature == 30.0
+        }
+        provide { weathrz.http.Http.Canned([]) } {
+            assert fetch_test(false)?.temperature == 30.0
+            std.sys.Clock.Test.advance(std.time.seconds(300))
+            assert try { fetch_test(false)? } == .Err(.Network(.Refused(open_meteo_url(TEST_PLACE, METRIC))))
+        }
+    }
+}
+
+test "a saved reading without the hours ahead is fetched again" {
+    let old = WeatherData {
+        condition: .Clear, temperature: 1.0, precipitation: 0.0, wind_speed: 0.0, wind_direction: 0.0,
+        sun: CelestialEvents {},
+    }
+    assert predates_the_outlook(old, .OpenMeteo) && !predates_the_outlook(old, .MetOffice)
+    let replies: Vec<(str, u64, str)> = [("/forecast", 200, canned_weather("20.0"))]
+    provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Clock.Test, weathrz.http.Http.Canned(move replies) } {
+        std.sys.Env.Test.set("HOME", "/home/u")
+        weathrz.cache.save_weather(old, 52.52, 13.41, .OpenMeteo)
+        assert fetch_test(false)?.temperature == 20.0
+    }
+}
+
+test "bad answers name the address and are not saved" {
+    provide { std.sys.MemFs(), std.sys.Env.Test, std.sys.Clock.Test } {
+        std.sys.Env.Test.set("HOME", "/home/u")
+        let url = open_meteo_url(TEST_PLACE, METRIC)
+        provide { weathrz.http.Http.Canned([("/forecast", 200, "<html>")]) } {
+            assert try { fetch_test(false)? } == .Err(.Network(.BadJson(url.clone())))
+        }
+        provide { weathrz.http.Http.Canned([("/forecast", 500, canned_weather("20.0"))]) } {
+            assert try { fetch_test(false)? } == .Err(.Network(.Http { url: url.clone(), status: 500 }))
+        }
+        assert weathrz.cache.last_weather(52.52, 13.41, .OpenMeteo) is .None
+    }
+}

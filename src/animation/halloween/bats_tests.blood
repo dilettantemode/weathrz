@@ -1,0 +1,145 @@
+namespace weathrz.animation
+
+/// The evening of Halloween in Indonesia, on a pane of 110 by 32.
+priv fn halloween_stage(condition: weathrz.weather.WeatherCondition, is_day: bool) -> Stage {
+    let stage = Stage.new(110, 32)
+    stage.state.update_weather(weathrz.weather.WeatherData {
+        condition, temperature: 27.0, precipitation: 0.0, wind_speed: 2.0, wind_direction: 0.0,
+        sun: weathrz.weather.CelestialEvents { is_day },
+    })
+    stage.events = events_at(weathrz.time.Civil.of(2026, 10, 31, 21, 0))
+    stage.horizon_y = 25
+    stage.skyline_y = 15
+    stage.door = .Some(weathrz.scene.DoorAnchor { x: 39, width: 4, ground_y: 25 })
+    stage
+}
+
+priv fn events_at(now: weathrz.time.Civil) -> weathrz.events.ActiveEvents {
+    weathrz.events.resolve(now, weathrz.events.EventSettings.in_country("ID"))
+}
+
+test "bats fly only on Halloween nights in calm weather" {
+    let calm: Vec<weathrz.weather.WeatherCondition> =
+        [.Clear, .PartlyCloudy, .Cloudy, .Overcast, .Drizzle, .Rain, .RainShowers]
+    for (condition, _) in weathrz.weather.CONDITIONS {
+        for is_day in [true, false] {
+            let stage = halloween_stage(condition, is_day)
+            let bats = Bats.new()
+            bats.on_rain_intensity(condition.rain_intensity())
+            assert bats.is_active(stage.context()) == (!is_day && calm.contains(condition))
+        }
+    }
+    let ordinary = halloween_stage(.Clear, false)
+    ordinary.events = weathrz.events.ActiveEvents.none()
+    assert !Bats.new().is_active(ordinary.context())
+}
+
+test "both wing poses keep the body in the same columns" {
+    for text in [weathrz.assets.HALLOWEEN_BAT_UP, weathrz.assets.HALLOWEEN_BAT_DOWN] {
+        let rows = bat_rows(text)
+        assert rows.len() == 4
+        assert rows[0].find(",_,")? == 8
+    }
+    assert Bats.new().big.width == 19
+}
+
+test "wings flap every five frames" {
+    let pattern = ""
+    for tick in 0..12u32 { pattern.push(if wings_up(tick) { "^" } else { "-" }) }
+    assert pattern == "^^^^^-----^^"
+}
+
+test "bats stay inside the sky" {
+    let bats = Bats.new()
+    let rng = weathrz.rng.Rng.from_seed(1)
+    let band = SkyBand.below_hud(15)
+    let drawn: u64 = 0
+    for _ in 0..3000u64 {
+        advance_bats(mut bats, 110, band, mut rng)
+        for (x, y, _) in bat_cells(bats, 110, band) {
+            assert y >= 3 && y < 15
+            assert x < 110
+            drawn += 1
+        }
+    }
+    assert drawn > 0
+}
+
+test "the height of the sky picks the size of the bats" {
+    let cases: [(u16, bool, bool); 3] = [(3, false, false), (5, true, false), (9, true, true)]
+    for (skyline_y, wants_any, wants_big) in cases {
+        let bats = Bats.new()
+        let rng = weathrz.rng.Rng.from_seed(2)
+        let band = SkyBand.below_hud(skyline_y)
+        let any = false
+        let big = false
+        for _ in 0..3000u64 {
+            advance_bats(mut bats, 110, band, mut rng)
+            for (_, _, ch) in bat_cells(bats, 110, band) {
+                any = true
+                if ch == ',' || ch == '_' { big = true }
+                if skyline_y == 5 { assert ch == '^' || ch == 'v' || ch == '-' }
+            }
+        }
+        assert any == wants_any
+        assert big == wants_big
+    }
+}
+
+test "the first bats come within three to eight seconds" {
+    let band = SkyBand.below_hud(15)
+    for seed in 0..20u64 {
+        let bats = Bats.new()
+        let rng = weathrz.rng.Rng.from_seed(seed)
+        let first: u64 = 0
+        while first < 400 {
+            advance_bats(mut bats, 110, band, mut rng)
+            if !bat_cells(bats, 110, band).is_empty() { break }
+            first += 1
+        }
+        assert first >= 90 && first <= 260
+    }
+}
+
+test "the next bats wait twenty to forty seconds" {
+    let bats = Bats.new()
+    let rng = weathrz.rng.Rng.from_seed(3)
+    let band = SkyBand.below_hud(15)
+    let frames: u64 = 0
+    while bats.bats.is_empty() && frames < 4000 {
+        advance_bats(mut bats, 110, band, mut rng)
+        frames += 1
+    }
+    while !bats.bats.is_empty() && frames < 4000 {
+        advance_bats(mut bats, 110, band, mut rng)
+        frames += 1
+    }
+    let ended = frames
+    while bats.bats.is_empty() && frames < 4000 {
+        advance_bats(mut bats, 110, band, mut rng)
+        frames += 1
+    }
+    assert !bats.bats.is_empty()
+    assert frames - ended >= 600 && frames - ended <= 1201
+}
+
+test "shrinking the pane in mid flight keeps the bats inside" {
+    let bats = Bats.new()
+    let rng = weathrz.rng.Rng.from_seed(4)
+    let band = SkyBand.below_hud(15)
+    let frames: u64 = 0
+    while bat_cells(bats, 110, band).is_empty() && frames < 400 {
+        advance_bats(mut bats, 110, band, mut rng)
+        frames += 1
+    }
+    assert frames < 400
+    for _ in 0..40u64 { advance_bats(mut bats, 110, band, mut rng) }
+    let small = SkyBand.below_hud(5)
+    for _ in 0..300u64 {
+        for (x, y, _) in bat_cells(bats, 40, small) {
+            assert x < 40
+            assert y >= 3 && y < 5
+        }
+        advance_bats(mut bats, 40, small, mut rng)
+    }
+}

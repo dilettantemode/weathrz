@@ -1,0 +1,243 @@
+namespace weathrz.update_check
+
+test "a newer release is reported" {
+    let update = newer_than("1.0.0", "v1.0.1") ?? fail std.NotFound {}
+    assert update == Update { current: "1.0.0", latest: "1.0.1", tag: "v1.0.1" }
+    assert newer_than("1.0.0", "1.1.0") is .Some(_)
+    assert newer_than("1.9.9", "v2.0.0") is .Some(_)
+}
+
+test "numbers compare as numbers, not as text" {
+    assert newer_than("1.9.0", "v1.10.0") is .Some(_)
+    assert newer_than("1.10.0", "v1.9.0") is .None
+}
+
+test "the same or an older release is quiet" {
+    assert newer_than("1.0.0", "v1.0.0") is .None
+    assert newer_than("1.2.0", "v1.1.9") is .None
+}
+
+test "short and suffixed tags are read" {
+    assert newer_than("1.0.0", "v2") is .Some(_)
+    assert newer_than("1.0.0", "v1.1") is .Some(_)
+    assert newer_than("1.0.0", "v1.0.1-rc.1") is .Some(_)
+    assert newer_than("1.0.0", "1.0.0+build.5") is .None
+}
+
+test "garbage tags are quiet" {
+    for tag in ["nightly", "", "v1.0.0.1", "v1.x.0", "v2.0.0-../../evil", "v2.0.0-a b", "v2.0.0-\"x"] {
+        assert newer_than("1.0.0", tag) is .None
+    }
+}
+
+test "the notice and the advice name the release" {
+    let update = newer_than("1.0.0", "v1.2.0") ?? fail std.NotFound {}
+    assert update.notice() == "weathrz 1.2.0 is available (you have 1.0.0): $RELEASES_URL"
+    assert update.manual().contains("/releases/tag/v1.2.0")
+}
+
+test "only yes means yes" {
+    for yes in ["y", "Y", "yes", " YES \n"] { assert is_yes(yes) }
+    for no in ["", "\n", "n", "no", "yep", "sure"] { assert !is_yes(no) }
+}
+
+test "nobody is asked when the answer cannot be typed" {
+    provide { std.sys.Poll.Live, std.sys.Stdio.Capture, std.sys.Signals.Test } {
+        let signals = std.sys.Signals.open([.Int])?
+        assert !offer(signals)
+        signals.close()?
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
+priv fn asked(status: u64, body: str) -> Result<Option<Update>, Trouble> {
+    provide { weathrz.http.Http.Canned([("/releases/latest", status, body.clone())]) } { try { check()? } }
+}
+
+test "the check reads GitHub's answer" {
+    assert asked(200, "{\"tag_name\": \"v999.1.0\", \"name\": \"x\"}") is .Ok(.Some(update)) && update.latest == "999.1.0"
+    assert asked(200, "{\"tag_name\": \"v${weathrz.VERSION}\"}") is .Ok(.None)
+    assert asked(404, "{}") is .Err(e) && e.message == "no weathrz release is published on GitHub yet"
+    assert asked(403, "{}") is .Err(e) && e.message == "GitHub answered HTTP 403"
+    for body in ["not json", "{}", "{\"tag_name\": 5}", "[]"] {
+        assert asked(200, body) is .Err(e) && e.message == "unexpected answer from GitHub"
+    }
+}
+
+test "no connection is a problem, not a crash" {
+    provide { weathrz.http.Http.Canned([]) } {
+        assert try { check()? } is .Err(e) && e.message.starts_with("cannot reach GitHub: Cannot connect")
+    }
+}
+
+test "every published platform has its archive" {
+    assert archive_name("1.2.0", .Linux, .X86_64) == .Some("weathrz-1.2.0-linux-x86_64.tar.gz")
+    assert archive_name("1.2.0", .MacOs, .Aarch64) == .Some("weathrz-1.2.0-macos-aarch64.tar.gz")
+    assert archive_name("1.2.0", .Windows, .X86_64) == .None
+}
+
+test "a checksum is found by the exact file name" {
+    let sum = "Ab".repeat(32)
+    let sums = "${"cd".repeat(32)}  weathrz.tar.gz.old\n$sum  weathrz.tar.gz\nshort  other\n${"ef".repeat(32)} *binary\n"
+    assert sum_for(sums, "weathrz.tar.gz") == .Some("ab".repeat(32))
+    assert sum_for(sums, "binary") == .Some("ef".repeat(32))
+    assert sum_for(sums, "other") == .None
+    assert sum_for("", "weathrz.tar.gz") == .None
+}
+
+const ARCHIVE: str = "weathrz-9.0.0-linux-x86_64.tar.gz"
+const OLD: str = "the old binary"
+const NEW: str = "the new binary"
+
+/// A real `tar.gz` that holds `member` with the new binary's text, made in `dir`.
+priv fn packed(dir: str, member: str) -> Vec<u8> needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let from = std.path.join(dir, "pack")
+    std.sys.Fs.make_dir_all(from)?
+    std.sys.Fs.write_atomic(std.path.join(from, member), std.bytes.of_str(NEW))?
+    let tar = std.sys.command("tar")
+    tar.args = ["-czf", "../packed.tar.gz", member.clone()]
+    std.sys.in_dir(mut tar, from)
+    let _ = std.sys.Process.run_status(tar)?
+    std.sys.Fs.read(std.path.join(dir, "packed.tar.gz"))?
+}
+
+struct Outcome { message: str, binary: str, mode: u16, left: u64 }
+
+/// Runs an update of a fake `weathrz` in a real folder and tells what is there afterwards.
+/// `sums` gets the archive's true checksum; no `archive` means that the release has none.
+priv fn updated(member: str, has_archive: bool, sums_status: u64, sums: (str) -> str) -> Outcome
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env } fails { std.sys.IoError, std.Malformed }
+{
+    let dir = std.r#test.TempDir.with_prefix("weathrz-update")?
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let bytes = packed(dir.path(), member)?
+    let list = sums(std.enc.hex_32(std.crypto.sha256(bytes)))
+    let home = std.path.join(dir.path(), "bin")
+    std.sys.Fs.make_dir_all(home)?
+    let exe = std.path.join(home, "weathrz")
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(exe), .CreateNew, 493)?
+    let written = try { std.sys.Fs.write_all(fd, std.bytes.of_str(OLD))? }
+    std.sys.Fs.close(move fd)?
+    written?
+    let files: Vec<(str, Vec<u8>)> = if has_archive { [(ARCHIVE, bytes)] } else { [] }
+    let update = Update { current: "1.0.0", latest: "9.0.0", tag: "v9.0.0" }
+    let got = provide { weathrz.http.Http.Canned([("/download/v9.0.0/SHA256SUMS", sums_status, list)]), weathrz.http.Download.Canned(files) } {
+        try { install_archive(update, ARCHIVE, exe)? }
+    }
+    Outcome {
+        message: match got { .Ok(_) => "", .Err(e) => e.message.clone() }
+        binary: std.sys.Fs.read_text(exe)?
+        mode: std.sys.Fs.stat(exe)?.mode & 511
+        left: std.sys.Fs.list(home)?.len()
+    }
+}
+
+priv fn assert_untouched(got: Outcome, why: str) {
+    assert got.message.contains(why)
+    assert got.binary == OLD
+    assert got.left == 1
+}
+
+test "an update swaps the binary, keeps its mode and leaves nothing behind" {
+    provide { std.sys.Host } {
+        let got = updated("weathrz", true, 200, { sum => "$sum  $ARCHIVE\n" })?
+        assert got.message == ""
+        assert got.binary == NEW
+        assert got.mode == 493
+        assert got.left == 1
+    }
+}
+
+test "a tampered archive changes nothing" {
+    provide { std.sys.Host } {
+        assert_untouched(updated("weathrz", true, 200, { _ => "${"0".repeat(64)}  $ARCHIVE\n" })?, "does not match its checksum")
+    }
+}
+
+test "a release without a checksum changes nothing" {
+    provide { std.sys.Host } {
+        assert_untouched(updated("weathrz", true, 404, { _ => "" })?, "has no SHA256SUMS")
+        assert_untouched(updated("weathrz", true, 200, { sum => "$sum  other.tar.gz\n" })?, "no $ARCHIVE in its SHA256SUMS")
+    }
+}
+
+test "a release without this machine's archive changes nothing" {
+    provide { std.sys.Host } {
+        assert_untouched(updated("weathrz", false, 200, { sum => "$sum  $ARCHIVE\n" })?, "the release has no $ARCHIVE")
+    }
+}
+
+test "an archive without the binary changes nothing" {
+    provide { std.sys.Host } {
+        assert_untouched(updated("something-else", true, 200, { sum => "$sum  $ARCHIVE\n" })?, "cannot unpack")
+    }
+}
+
+test "a folder that cannot be written is refused before anything is downloaded" {
+    provide { std.sys.MemFs, std.sys.Process.Test, weathrz.http.Http.Canned([]), weathrz.http.Download.Canned([]) } {
+        let update = Update { current: "1.0.0", latest: "9.0.0", tag: "v9.0.0" }
+        assert try { install_archive(update, ARCHIVE, "/no/such/folder/weathrz")? } is .Err(e)
+            && e.message.starts_with("cannot write beside /no/such/folder/weathrz")
+    }
+}
+
+test "the staging folder is private and must be new" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("weathrz-staging")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let exe = std.path.join(dir.path(), "weathrz")
+        let planted = std.path.join(dir.path(), ".weathrz.update-${std.sys.Process.pid()}")
+        std.sys.Fs.create_dir_mode(planted, PRIVATE_DIR)?
+        assert std.sys.Fs.stat(planted)?.mode & 511 == 448
+        let update = Update { current: "1.0.0", latest: "9.0.0", tag: "v9.0.0" }
+        provide { weathrz.http.Http.Canned([]), weathrz.http.Download.Canned([]) } {
+            assert try { install_archive(update, ARCHIVE, exe)? } is .Err(e) && e.message.starts_with("cannot write beside")
+        }
+        assert std.sys.Fs.exists(planted)?
+    }
+}
+
+test "a self-update tells what it found" {
+    provide {
+        std.sys.MemFs, std.sys.Process.Test, std.sys.Stdio.Capture, weathrz.http.Download.Canned([]),
+        weathrz.http.Http.Canned([("/releases/latest", 200, "{\"tag_name\": \"v${weathrz.VERSION}\"}")]),
+    } {
+        assert self_update() == 0
+        assert std.sys.Stdio.Capture.stderr_text()?
+            == "Checking GitHub for a newer weathrz...\nweathrz ${weathrz.VERSION} is the latest release.\n"
+    }
+    provide {
+        std.sys.MemFs, std.sys.Process.Test, std.sys.Stdio.Capture, weathrz.http.Download.Canned([]),
+        weathrz.http.Http.Canned([("/releases/latest", 404, "")]),
+    } {
+        assert self_update() == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.ends_with("--self-update: no weathrz release is published on GitHub yet\n")
+    }
+}
+
+test "a failed update says how to do it by hand" {
+    provide {
+        std.sys.MemFs, std.sys.Process.Test, std.sys.Stdio.Capture, weathrz.http.Download.Canned([]),
+        weathrz.http.Http.Canned([("/releases/latest", 200, "{\"tag_name\": \"v999.0.0\"}")]),
+    } {
+        assert self_update() == 1
+        let said = std.sys.Stdio.Capture.stderr_text()?
+        assert said.contains("weathrz 999.0.0 is available")
+        assert said.contains("Update failed: ")
+        assert said.ends_with("To update by hand: download it from $RELEASE_BASE/tag/v999.0.0\n")
+    }
+}
+
+test "after the scene the notice comes without a question when nobody can answer" {
+    provide {
+        std.sys.MemFs, std.sys.Process.Test, std.sys.Stdio.Capture, std.sys.Signals.Test, std.sys.Poll.Live,
+        weathrz.http.Http.Canned([]), weathrz.http.Download.Canned([]),
+    } {
+        let update = newer_than("1.0.0", "v1.2.0") ?? fail std.NotFound {}
+        let signals = std.sys.Signals.open([.Int])?
+        let code = after_exit(update, true, signals)
+        signals.close()?
+        assert code == 0
+        assert std.sys.Stdio.Capture.stderr_text()?.ends_with("\nRun `weathrz --self-update` whenever you want it.\n")
+    }
+}

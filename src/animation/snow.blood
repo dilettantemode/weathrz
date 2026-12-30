@@ -1,0 +1,102 @@
+/// Snowflakes that sway as they fall, some near and some far.
+namespace weathrz.animation
+
+/// How far past the sides a flake may drift and still come back.
+const SNOW_MARGIN: f32 = 20.0
+/// The wind at which a flake moves one column a frame.
+const SNOW_WIND_KMH: f32 = 20.0
+
+@derive(Copy)
+struct Snowflake {
+    x: f32
+    y: f32
+    speed_x: f32
+    speed_y: f32
+    sway_offset: f32
+    character: u32
+    near: bool
+}
+
+pub struct Snow {
+    priv flakes: Vec<Snowflake>
+    priv intensity: weathrz.weather.SnowIntensity
+    priv wind_x: f32
+}
+
+pub fn Snow.new(_width: u16, _height: u16, intensity: weathrz.weather.SnowIntensity, mut rng: weathrz.rng.Rng) -> Snow {
+    let side: f32 = if rng.flip() { 0.2 } else { -0.2 }
+    Snow { flakes: [], intensity, wind_x: snow_breeze(intensity) * side }
+}
+
+/// The wind that comes with the snow until the real one is known.
+priv fn snow_breeze(intensity: weathrz.weather.SnowIntensity) -> f32 {
+    match intensity { .Light => 0.05, .Medium => 0.1, .Heavy => 0.2 }
+}
+
+priv fn most_flakes(intensity: weathrz.weather.SnowIntensity, width: u16) -> u64 {
+    let most = match intensity { .Light => width / 4, .Medium => width / 2, .Heavy => width }
+    most.to_u64()
+}
+
+/// Flakes start over three panes' width, so that the wind has some to blow in.
+priv fn new_flake(s: Snow, width: u16, mut rng: weathrz.rng.Rng) -> Snowflake {
+    let x = (rng.next_u32() % std.num.max(width.to_u32() * 3, 1)).to_f32() - width.to_f32()
+    let near = rng.flip()
+    let pick = rng.next_u32()
+    let (fall, character): (f32, u32) = match s.intensity {
+        .Light => (if near { 0.15 } else { 0.08 }, SNOW_LIGHT[(pick % 2).to_u64()])
+        .Medium => (if near { 0.2 } else { 0.1 }, SNOW_MEDIUM[(pick % 3).to_u64()])
+        .Heavy => (if near { 0.3 } else { 0.15 }, SNOW_HEAVY[(pick % 3).to_u64()])
+    }
+    let speed_y = fall + rng.unit() * 0.05
+    let speed_x = s.wind_x + (rng.unit() * 0.1 - 0.05)
+    Snowflake { x, y: SKY_TOP.to_f32(), speed_x, speed_y, sway_offset: rng.unit() * 100.0, character, near }
+}
+
+const SNOW_LIGHT: [u32; 2] = ['.', '·']
+const SNOW_MEDIUM: [u32; 3] = ['.', '·', '*']
+const SNOW_HEAVY: [u32; 3] = ['*', '.', '·']
+
+pub impl System for Snow {
+    fn id(s: Self) -> str { "snow" }
+
+    fn layer(s: Self) -> RenderLayer { .Foreground }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool { ctx.conditions.is_snowing }
+
+    fn on_resize(mut s: Self, size: Size) {
+        let right = size.width.to_f32() + SNOW_MARGIN
+        let bottom = size.height.to_f32()
+        s.flakes.retain { f => f.x >= -SNOW_MARGIN && f.x <= right && f.y >= 0.0 && f.y < bottom }
+    }
+
+    fn on_wind(mut s: Self, wind: Wind) { s.wind_x = wind.speed_kmh / SNOW_WIND_KMH * rightward(wind.direction_deg) }
+
+    fn on_snow_intensity(mut s: Self, intensity: weathrz.weather.SnowIntensity) {
+        s.intensity = intensity
+        s.wind_x = if s.wind_x >= 0.0 { snow_breeze(intensity) } else { -snow_breeze(intensity) }
+    }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {
+        if s.flakes.len() < most_flakes(s.intensity, ctx.size.width) {
+            let born: u64 = match s.intensity { .Light => 1, .Medium => 2, .Heavy => 4 }
+            for _ in 0..born { s.flakes.push(new_flake(s, ctx.size.width, mut rng)) }
+        }
+        for flake in mut s.flakes {
+            flake.y += flake.speed_y
+            let sway = weathrz.libm.sin(flake.y * 0.2 + flake.sway_offset) * 0.05
+            flake.x += flake.speed_x + sway
+        }
+        let ground = weathrz.util.less16(ctx.size.height, 1).to_f32()
+        let right = ctx.size.width.to_f32() + SNOW_MARGIN
+        s.flakes.retain { f => f.y < ground && f.x >= -SNOW_MARGIN && f.x <= right }
+    }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        for flake in s.flakes {
+            let .Some((x, y)) = cell_under(flake.x, flake.y) else { continue }
+            let ch = weathrz.glyphs.swap(ctx.state.glyphs, .Snow, flake.character)
+            r.render_char_in_front(x, y, ch, ctx.colors.snow[if flake.near { 0 } else { 1 }])
+        }
+    }
+}

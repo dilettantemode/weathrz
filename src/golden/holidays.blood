@@ -1,0 +1,17 @@
+/// Compares the holiday systems with their recordings.
+namespace weathrz.golden.holidays
+
+pub fn main() {
+    provide { std.sys.Host } {
+        let _ = weathrz.golden.check("waisak_lanterns") { _, _ => weathrz.animation.Lanterns.new() }
+        let _ = weathrz.golden.check("holiday_hangings") { _, _ => weathrz.animation.Hangings.new() }
+        let _ = weathrz.golden.check("holiday_bunting") { _, _ => weathrz.animation.Bunting.new() }
+        let _ = weathrz.golden.check("holiday_flag") { _, _ => weathrz.animation.Flagpole.new() }
+        let _ = weathrz.golden.check("holiday_bonfire") { _, _ => weathrz.animation.Bonfire.new() }
+        let _ = weathrz.golden.check("holi_colours") { _, _ => weathrz.animation.HoliColours.new() }
+        let _ = weathrz.golden.check("songkran_water") { _, _ => weathrz.animation.Songkran.new() }
+        let _ = weathrz.golden.check("holiday_ground") { _, _ => weathrz.animation.HolidayGround.new() }
+        let _ = weathrz.golden.check("mudik_cars") { _, _ => weathrz.animation.MudikCars.new() }
+        let _ = weathrz.golden.check("carnival_confetti") { _, _ => weathrz.animation.Confetti.new() }
+    }
+}

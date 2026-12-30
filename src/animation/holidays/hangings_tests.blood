@@ -1,0 +1,102 @@
+namespace weathrz.animation
+
+priv fn ornaments_on(country: str, year: i32, month: u32, day: u32, hour: u32) -> Vec<Ornament> {
+    hangings_for(holidays_on(country, year, month, day, hour)).map { hanging => hanging.ornament }
+}
+
+priv fn hung(hangings: [Hanging], door: weathrz.scene.DoorAnchor, wind_kmh: f32, frame: u64) -> Vec<Placed> {
+    placed_hangings(hangings, ornament_pictures(), door, HOLIDAY_PANE, wind_kmh, frame)
+}
+
+/// Lampions for the new year's end and a crescent for Ramadan hang together that day.
+priv fn lampions_and_crescent(hour: u32) -> Vec<Hanging> { hangings_for(holidays_on("ID", 2027, 2, 12, hour)) }
+
+priv fn highest(cells: [Placed]) -> u16 {
+    let top = std.u16.MAX
+    for cell in cells { top = std.num.min(top, cell.y) }
+    top
+}
+
+test "the Philippines hang parols and Germany a wreath" {
+    assert ornaments_on("PH", 2026, 12, 20, 20) == [Ornament.Parol, Ornament.Parol]
+    assert ornaments_on("PH", 2027, 1, 8, 20).is_empty()
+    assert ornaments_on("US", 2026, 12, 20, 20).is_empty()
+    assert ornaments_on("DE", 2026, 11, 29, 12) == [Ornament.Wreath]
+}
+
+test "every ornament has a mask that copies it" {
+    for entry in ORNAMENTS { assert_holiday_mask_fits(entry.1, entry.2) }
+}
+
+test "each Indonesian holiday hangs its own ornaments" {
+    let lampions: [Ornament; 2] = [.Lampion, .Lampion]
+    let ketupat: [Ornament; 2] = [.Ketupat, .Ketupat]
+    assert ornaments_on("ID", 2027, 2, 6, 10) == lampions
+    assert ornaments_on("ID", 2027, 2, 12, 10) == [Ornament.Lampion, Ornament.Lampion, Ornament.Crescent]
+    assert ornaments_on("ID", 2027, 2, 25, 10) == [Ornament.Crescent]
+    assert ornaments_on("ID", 2027, 3, 9, 21).is_empty()
+    assert ornaments_on("ID", 2027, 3, 10, 8) == ketupat
+    assert ornaments_on("ID", 2027, 3, 15, 20) == ketupat
+    assert ornaments_on("ID", 2027, 3, 16, 8).is_empty()
+    assert ornaments_on("ID", 2027, 5, 16, 20).is_empty()
+    assert ornaments_on("ID", 2027, 5, 17, 8) == ketupat
+    assert ornaments_on("ID", 2026, 10, 20, 10).is_empty()
+}
+
+test "ornaments hang from the eave beside the door" {
+    let cells = hung(lampions_and_crescent(10), HOLIDAY_DOOR, 0.0, 0)
+    assert highest(cells) == 25 - weathrz.scene.HOUSE_HEIGHT + weathrz.scene.EAVE_ROW + 1
+    let house_x = 39 - weathrz.scene.DOOR_X_OFFSET
+    let bodies: Vec<u16> = []
+    let star = false
+    for cell in cells {
+        assert cell.y < 25
+        if cell.ch == '(' && cell.letter == 'r' { bodies.push(cell.x - house_x) }
+        if cell.ch == '*' && cell.x - house_x == 9 { star = true }
+    }
+    assert bodies == [11, 20]
+    assert star
+}
+
+test "ornaments swing below the hook in the wind" {
+    let hangings = hangings_for(holidays_on("ID", 2027, 2, 6, 10))
+    let still = hung(hangings, HOLIDAY_DOOR, 0.0, 0)
+    let moved = false
+    for frame in 0..90 {
+        let windy = hung(hangings, HOLIDAY_DOOR, 30.0, frame)
+        let swung = false
+        let hooks_stay = true
+        for i in 0..windy.len() {
+            if windy[i].x == still[i].x { continue }
+            swung = true
+            if windy[i].y == still[0].y { hooks_stay = false }
+        }
+        if swung && hooks_stay { moved = true }
+        let gale = hung(hangings, HOLIDAY_DOOR, 60.0, frame)
+        for i in 0..gale.len() { assert weathrz.util.gap16(gale[i].x, still[i].x) <= 1 }
+    }
+    assert moved
+}
+
+test "the crescent holds still and never touches a lampion" {
+    let hangings = lampions_and_crescent(21)
+    let crescent: [Hanging; 1] = [Hanging { ornament: .Crescent, column: 7 }]
+    let still = hung(crescent, HOLIDAY_DOOR, 0.0, 0)
+    for frame in 0..120 {
+        let seen: Set<(u16, u16)> = Set.new()
+        for cell in hung(hangings, HOLIDAY_DOOR, 60.0, frame) { assert seen.insert((cell.x, cell.y)) }
+        assert hung(crescent, HOLIDAY_DOOR, 60.0, frame) == still
+    }
+}
+
+test "on short panes ornaments still hang under the eave" {
+    let short = weathrz.scene.DoorAnchor { x: 39, width: 4, ground_y: 8 }
+    assert highest(hung(lampions_and_crescent(10), short, 0.0, 0)) == weathrz.scene.EAVE_ROW + 1
+}
+
+test "ornaments are cut off at the edge of a narrow pane" {
+    let near_edge = weathrz.scene.DoorAnchor { x: 2, width: 4, ground_y: 3 }
+    let pane = Size { width: 10, height: 32 }
+    let cells = placed_hangings(lampions_and_crescent(10), ornament_pictures(), near_edge, pane, 40.0, 7)
+    for cell in cells { assert cell.x < 10 }
+}

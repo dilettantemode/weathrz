@@ -1,0 +1,16 @@
+namespace weathrz.golden.lifecycle
+
+const START: str = "\x1b[?1049h\x1b[?25lscene"
+
+test "a run that gives the terminal back passes" {
+    assert judge("$START\x1b[?1049l\x1b[?25h", 0) == .Restored
+    assert judge("$START\x1b[?25h\x1b[?1049l", 0) == .Restored
+}
+
+test "each way to leave the terminal broken is named" {
+    assert judge("$START\x1b[?1049l\x1b[?25h", 137) == .Broken("exit code 137")
+    assert judge("error", 0) == .Broken("never entered the alternate screen")
+    assert judge(START, 0) == .Broken("still in the alternate screen")
+    assert judge("\x1b[?1049l\x1b[?25h$START", 0) == .Broken("still in the alternate screen")
+    assert judge("\x1b[?25h$START\x1b[?1049l", 0) == .Broken("cursor left hidden")
+}

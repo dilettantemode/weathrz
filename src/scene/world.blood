@@ -1,0 +1,61 @@
+/// The one scene: ground, house and yard, drawn over the sky.
+namespace weathrz.scene
+
+const SOIL_ROWS: u16 = 7
+const FEWEST_SOIL_ROWS: u16 = 2
+/// Below this lightness a sky counts as night.
+const DARK_SKY: f32 = 40.0
+
+pub struct World {
+    priv width: u16
+    priv height: u16
+    priv house: House
+    priv decorations: Decorations
+}
+
+pub fn World.new(width: u16, height: u16, hidden: weathrz.hide.HiddenDecorations) -> World {
+    World { width, height, house: House.new(), decorations: Decorations.new(hidden) }
+}
+
+pub fn World.update_size(mut w: World, width: u16, height: u16) {
+    w.width = width
+    w.height = height
+}
+
+/// The row where the ground starts: a short pane gives up soil before the scene sinks.
+pub fn ground_y(height: u16) -> u16 {
+    let above = std.num.max(HOUSE_HEIGHT, TALLEST_TREE_ROWS)
+    let soil = std.num.clamp(weathrz.util.less16(height, above), FEWEST_SOIL_ROWS, SOIL_ROWS)
+    weathrz.util.less16(height, soil)
+}
+
+priv fn house_left(width: u16) -> u16 { weathrz.util.less16(width / 2, HOUSE_WIDTH / 2) }
+
+pub fn World.layout(w: World) -> SceneLayout {
+    let ground = ground_y(w.height)
+    let house_x = house_left(w.width)
+    let house_y = weathrz.util.less16(ground, HOUSE_HEIGHT)
+    SceneLayout {
+        ground_y: ground,
+        skyline_y: house_y,
+        chimney: .Some(Point { x: house_x + CHIMNEY_X_OFFSET, y: house_y }),
+        door: .Some(DoorAnchor { x: house_x + DOOR_X_OFFSET, width: DOOR_WIDTH, ground_y: ground }),
+        width: w.width,
+        height: w.height,
+    }
+}
+
+pub fn World.render(w: World, mut r: weathrz.render.Renderer, ctx: SceneContext) {
+    let ground = ground_y(w.height)
+    let house_x = house_left(w.width)
+    render_ground(mut r, w.width, ground, w.height, ctx)
+    w.house.render(mut r, house_x, weathrz.util.less16(ground, HOUSE_HEIGHT), ctx)
+    w.decorations.render(mut r, YardPlan { ground_y: ground, house_x, width: w.width }, ctx)
+}
+
+/// The colour's own channels; a named colour depends on the terminal and has none.
+priv fn exact_rgb(color: weathrz.render.Color) -> Option<weathrz.render.Rgb> {
+    match color { .Rgb { r, g, b } => .Some(weathrz.render.Rgb { r, g, b }), _ => .None }
+}
+
+priv fn lightness(c: weathrz.render.Rgb) -> f32 { 0.3 * c.r.to_f32() + 0.59 * c.g.to_f32() + 0.11 * c.b.to_f32() }

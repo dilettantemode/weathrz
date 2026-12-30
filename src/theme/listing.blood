@@ -1,0 +1,81 @@
+/// `--list-themes`.
+namespace weathrz.theme
+
+@derive(Eq)
+pub enum ThemeSource {
+    Builtin
+    BuiltinWithOverride { path: str }
+    BuiltinWithIgnoredOverride { path: str }
+    User { path: str }
+    /// A file whose name can't be a theme id.
+    Ignored { path: str }
+}
+
+@derive(Eq)
+pub struct ThemeListing {
+    pub id: str
+    pub source: ThemeSource
+}
+
+/// The built-in themes, then the user's own by name, then the files that can't be themes.
+pub fn list_themes(user_dir: Option<str>) -> Vec<ThemeListing> needs { std.sys.Fs } {
+    let listing: Vec<ThemeListing> = []
+    for theme in BUILTIN {
+        let id = theme.0.clone()
+        let source: ThemeSource = match user_file(user_dir, id) {
+            .Some(path) => if is_toml(path) { .BuiltinWithOverride(path) } else { .BuiltinWithIgnoredOverride(path) }
+            .None => .Builtin
+        }
+        listing.push(ThemeListing { id, source })
+    }
+    let .Some(dir) = user_dir else { return listing }
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return listing }
+    let ids: Vec<str> = []
+    for entry in entries {
+        if entry.name.ends_with(".toml") && entry.name.len() > 5 { ids.push(entry.name[..entry.name.len() - 5].clone()) }
+    }
+    ids.sort()
+    for id in ids {
+        if is_valid_id(id) && builtin_source(id).is_none() {
+            listing.push(ThemeListing { id: id.clone(), source: .User(std.path.join(dir, "$id.toml")) })
+        }
+    }
+    for id in ids {
+        if !is_valid_id(id) {
+            listing.push(ThemeListing { id: id.clone(), source: .Ignored(std.path.join(dir, "$id.toml")) })
+        }
+    }
+    listing
+}
+
+priv fn is_toml(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(source) = read_file(path) else { return false }
+    (try toml.check(source)).is_ok()
+}
+
+/// The path with the home directory written as `~`.
+pub fn display_path(path: str, home: Option<str>) -> str {
+    match home {
+        .Some(dir) if std.path.is_under_in(std.path.host_flavor(), path, dir) => "~/${std.path.relative(dir, path)}"
+        _ => path.clone()
+    }
+}
+
+pub fn format_listing(listing: [ThemeListing], home: Option<str>) -> str {
+    let rows: Vec<str> = []
+    for theme in listing {
+        let source = match theme.source {
+            .Builtin => "built-in"
+            .BuiltinWithOverride(path) => "built-in, user override (${display_path(path, home)})"
+            .BuiltinWithIgnoredOverride(path) =>
+                "built-in (override ignored: invalid TOML, see warning: ${display_path(path, home)})"
+            .User(path) => "user (${display_path(path, home)})"
+            .Ignored(path) => "ignored: invalid id (use a-z, 0-9 and '-') (${display_path(path, home)})"
+        }
+        let row = ""
+        std.text.push_pad_end(mut row, theme.id, 18, std.text.Char(' '))
+        row.push(source)
+        rows.push(row)
+    }
+    weathrz.util.join(rows, "\n")
+}

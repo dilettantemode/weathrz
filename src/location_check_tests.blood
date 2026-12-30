@@ -1,0 +1,101 @@
+namespace weathrz.location_check
+
+const JAKARTA: (f64, f64) = (-6.2088, 106.8456)
+const SINGAPORE: (f64, f64) = (1.3521, 103.8198)
+const SERANG: (f64, f64) = (-6.1200, 106.1503)
+const BANDUNG: (f64, f64) = (-6.9175, 107.6191)
+const SECOND_NS: u64 = 1_000_000_000
+const START: u64 = 5 * SECOND_NS
+
+priv fn ip_at(place: (f64, f64), city: str) -> weathrz.geolocation.GeoLocation {
+    weathrz.geolocation.GeoLocation { latitude: place.0, longitude: place.1, city: .Some(city.clone()) }
+}
+
+priv fn prompt_for(place: (f64, f64), city: str) -> Option<LocationPrompt> {
+    LocationPrompt.evaluate(JAKARTA, "Jakarta", ip_at(place, city), START)
+}
+
+priv fn check_answered() -> IpCheck {
+    let check = IpCheck.new(JAKARTA, "Jakarta")
+    check.answered(ip_at(SINGAPORE, "Singapore"), START)
+    check
+}
+
+test "Jakarta to Singapore is about 905 km" {
+    assert (distance_km(JAKARTA, SINGAPORE) - 905.4).abs() < 1.0
+    assert distance_km(JAKARTA, JAKARTA) < 1e-9
+}
+
+test "only a place beyond the metro area is a mismatch" {
+    assert ((mismatch_km(JAKARTA, SINGAPORE) ?? 0.0) - 905.4).abs() < 1.0
+    assert mismatch_km(JAKARTA, BANDUNG) is .Some(_)
+    assert mismatch_km(JAKARTA, SERANG) is .None
+}
+
+test "a place is labelled by its city or else its coordinates" {
+    assert place_label(.Some("Jakarta"), -6.2088, 106.8456) == "Jakarta"
+    assert place_label(.None, 1.2897, 103.8501) == "1.2897, 103.8501"
+}
+
+test "keys keep the configured place, take the IP's or quit" {
+    let keys: [(u32, Choice); 8] = [
+        ('c', .Config), ('C', .Config), (ENTER, .Config), (weathrz.term.ESCAPE, .Config),
+        ('i', .Ip), ('I', .Ip), ('q', .Quit), ('Q', .Quit),
+    ]
+    for key in keys { assert choice_for_key(key.0, false) == .Some(key.1) }
+    assert choice_for_key('c', true) == .Some(.Quit)
+    assert choice_for_key('i', true) is .None
+    assert choice_for_key('x', false) is .None
+    assert choice_for_key(terminal.KEY_UP, false) is .None
+}
+
+test "a prompt appears only for a far-away IP" {
+    let .Some(prompt) = prompt_for(SINGAPORE, "Singapore") else { fail std.NotFound {} }
+    assert prompt.ip.city == .Some("Singapore")
+    assert (prompt.km - 905.4).abs() < 1.0
+    assert prompt_for(SERANG, "Serang") is .None
+}
+
+test "a prompt counts down and expires" {
+    let .Some(prompt) = prompt_for(SINGAPORE, "Singapore") else { fail std.NotFound {} }
+    assert !prompt.is_expired(START + PROMPT_NS - SECOND_NS)
+    assert prompt.is_expired(START + PROMPT_NS)
+    assert prompt.text(START)
+        == "IP location: Singapore, ~905 km from Jakarta · [i] use it · [c] keep Jakarta · 30s"
+    assert prompt.text(START + 10 * SECOND_NS).ends_with("· 20s")
+    assert prompt.text(START + PROMPT_NS - 1).ends_with("· 0s")
+    assert prompt.text(START + PROMPT_NS - MS_NS).ends_with("· 1s")
+}
+
+test "the check is silent until the lookup is answered" {
+    let check = IpCheck.new(JAKARTA, "Jakarta")
+    check.poll(START)
+    assert check.text(START) is .None
+    check.answered(ip_at(SERANG, "Serang"), START)
+    assert check.text(START) is .None
+}
+
+test "the check shows its prompt until it expires" {
+    let check = check_answered()
+    for later in [0u64, 5] {
+        check.poll(START + later * SECOND_NS)
+        assert check.text(START) is .Some(_)
+    }
+    check.poll(START + PROMPT_NS)
+    assert check.text(START) is .None
+}
+
+test "dismissing hides the prompt" {
+    let check = check_answered()
+    check.dismiss()
+    check.poll(START)
+    assert check.text(START) is .None
+}
+
+test "the prompt is handed over once" {
+    let check = check_answered()
+    let .Some(prompt) = check.take_prompt() else { fail std.NotFound {} }
+    assert prompt.ip.city == .Some("Singapore")
+    assert check.take_prompt() is .None
+    assert check.text(START) is .None
+}

@@ -1,0 +1,47 @@
+/// A string of lights along the eave and the veranda, twinkling at night.
+namespace weathrz.animation
+
+const BULB_LETTERS: [u32; 5] = ['r', 'y', 'g', 'b', 'm']
+const UNLIT_LETTER: u32 = 'u'
+const TWINKLE_TICKS: u64 = 15
+
+@derive(Copy, Eq, Show)
+struct Bulb { x: u16, y: u16, ch: u32, letter: u32 }
+
+pub struct ChristmasLights { priv tick: u64 }
+
+pub fn ChristmasLights.new() -> ChristmasLights { ChristmasLights { tick: 0 } }
+
+priv fn bulbs(door: weathrz.scene.DoorAnchor, is_day: bool, tick: u64) -> Vec<Bulb> {
+    let house_x = weathrz.util.less16(door.x, weathrz.scene.DOOR_X_OFFSET)
+    let house_y = weathrz.util.less16(door.ground_y, weathrz.scene.HOUSE_HEIGHT)
+    let out: Vec<Bulb> = []
+    for spot in weathrz.scene.house_light_spots(house_x, house_y) {
+        let letter = BULB_LETTERS[(out.len() + tick / TWINKLE_TICKS) % BULB_LETTERS.len()]
+        out.push(if is_day {
+            Bulb { x: spot.x, y: spot.y, ch: '.', letter: UNLIT_LETTER }
+        } else {
+            Bulb { x: spot.x, y: spot.y, ch: 'o', letter }
+        })
+    }
+    out
+}
+
+pub impl System for ChristmasLights {
+    fn id(s: Self) -> str { weathrz.events.CHRISTMAS_LIGHTS }
+
+    fn layer(s: Self) -> RenderLayer { .PostScene }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool {
+        (ctx.events.has(.ChristmasLights) || ctx.events.has(.Diwali)) && ctx.door is .Some(_)
+    }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) { s.tick += 1 }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        let .Some(door) = ctx.door else { return }
+        for bulb in bulbs(door, ctx.conditions.sun.is_day, s.tick) {
+            r.render_char(bulb.x, bulb.y, bulb.ch, mask_color(bulb.letter, ctx.colors.palette) ?? ctx.colors.palette[0])
+        }
+    }
+}

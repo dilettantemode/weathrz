@@ -1,0 +1,14 @@
+namespace weathrz.golden.line
+
+/// SHA-256 of the 118 recorded `--line` texts, one a line.
+const LINE_PIN: str = "4179ad404e10d9e68af4e9099efd67b897533f70f6753c10abeac50c8a360f7a"
+/// SHA-256 of the 90 recorded `--json` texts, each with a line break after it.
+const JSON_PIN: str = "32de28d396714f3f0729f98f376c9804c3f5a5a59bac3f33a4a6904c4a446763"
+
+test "the one-line texts come out as recorded" {
+    assert std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(line_table()))) == LINE_PIN
+}
+
+test "the JSON texts come out as recorded" {
+    assert std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(json_table()))) == JSON_PIN
+}

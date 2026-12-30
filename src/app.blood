@@ -1,0 +1,510 @@
+/// The running app: what is known, what moves, and how a frame is put together.
+///
+/// Nothing here touches the network, the terminal or a clock. The main loop passes in the time,
+/// the answers and the key presses, and sends off whatever `take_asks` hands it.
+namespace weathrz.app
+
+const MIN_SCENE_WIDTH: u16 = 40
+const MIN_SCENE_HEIGHT: u16 = 12
+const REFRESH_DEBOUNCE_NS: u64 = 5_000_000_000
+const SIMULATION_FPS: u32 = 30
+const ORNAMENT_TWINKLE_FRAMES: u64 = 15
+const WIND_RADIANS: f32 = std.f32.PI / 180.0
+
+/// One instant, by every clock the app reads.
+@derive(Copy, Eq)
+pub struct Now {
+    /// Local time in the scene, which `--date` may have moved.
+    pub local: weathrz.time.Civil
+    pub utc: weathrz.time.Utc
+    /// The real time, for the age of readings.
+    pub real: weathrz.time.Utc
+    /// A clock that only runs forward.
+    pub ns: u64
+}
+
+pub fn Now.read(clock: weathrz.clock.Clock) -> Now needs { std.sys.Clock } {
+    Now { local: clock.now(), utc: clock.now_utc(), real: weathrz.time.Utc.now(), ns: std.sys.Clock.now() }
+}
+
+pub struct Options {
+    pub simulate: Option<str> = Option<str>.None
+    pub night: bool = false
+    pub show_leaves: bool = false
+    /// The scene's clock was set by hand, so the sky follows it.
+    pub dated: bool = false
+    pub events: weathrz.events.EventSettings
+    pub flyers: weathrz.animation.FlyerSettings
+    pub aqi: Option<u16> = Option<u16>.None
+    pub kite: bool = false
+    pub hidden: weathrz.hide.HideSet
+}
+
+/// New requests for the background workers.
+pub struct Asks {
+    pub weather: Option<weathrz.updates.Ask> = Option<weathrz.updates.Ask>.None
+    pub air: Option<weathrz.updates.Ask> = Option<weathrz.updates.Ask>.None
+}
+
+pub struct App {
+    pub state: weathrz.app_state.AppState
+    pub animations: weathrz.animation_manager.AnimationManager
+    pub scene: weathrz.scene.World
+    pub events: weathrz.events.EventSettings
+    /// Asks about a location that disagrees with the network's; silent until a lookup answers.
+    pub ip_check: weathrz.location_check.IpCheck
+    /// The holidays on now, kept from frame to frame.
+    priv active: weathrz.events.ActiveEvents
+    pub attribution: str
+    pub help_open: bool = false
+    pub details_open: bool = false
+    pub focused: bool = true
+    priv colors: weathrz.theme.ThemeColors
+    priv help_rows: Vec<str>
+    priv hide_hud: bool
+    priv dated: bool
+    priv force_night: bool
+    priv simulated: bool
+    /// Whether air quality is fetched at all.
+    priv follows_air: bool
+    priv aqi: Option<u16>
+    priv trees: weathrz.scene.TreesSetting
+    priv painted_sky: bool
+    priv fps: u32
+    priv idle_fps: u32
+    priv frame: u64 = 0
+    priv moon_key: Option<(i64, u64, u64)> = Option<(i64, u64, u64)>.None
+    priv last_refresh_ns: Option<u64> = Option<u64>.None
+    priv asks: Asks = Asks {}
+    priv weather_turn: u64 = 0
+    priv air_turn: u64 = 0
+}
+
+/// How long to wait after a frame, in milliseconds, and how many 1/30 s ticks it stands for.
+pub fn frame_plan(focused: bool, fps: u32, idle_fps: u32) -> (u64, u32) {
+    let wanted = if focused || idle_fps == 0 { fps } else { std.num.min(idle_fps, fps) }
+    let rate = std.num.clamp(wanted, 1, SIMULATION_FPS)
+    let ticks = std.num.max((SIMULATION_FPS + rate / 2) / rate, 1)
+    (ticks.to_u64() * 1000 / SIMULATION_FPS.to_u64(), ticks)
+}
+
+priv fn age_text(seconds: u64) -> str {
+    if seconds < 60 { "under a minute" } else if seconds < 3600 { "${seconds / 60} min" } else { "${seconds / 3600} h" }
+}
+
+/// On a day of silence the windows are dark and the greeting is quiet.
+priv fn calm_colors(colors: weathrz.theme.ElementColors, calm: bool) -> weathrz.theme.ElementColors {
+    if !calm { return colors }
+    weathrz.theme.ElementColors { window: colors.palette[1], hud_greeting: colors.hud_location, ..colors }
+}
+
+/// The wind the animations feel: km/h and the direction it comes from.
+priv fn wind_of(weather: weathrz.weather.WeatherData) -> weathrz.animation.Wind {
+    weathrz.animation.Wind {
+        speed_kmh: weathrz.weather.ms_to_kmh(weather.wind_speed).to_f32(),
+        direction_deg: weather.wind_direction.to_f32(),
+    }
+}
+
+pub fn simulated_weather(condition: weathrz.weather.WeatherCondition, night: bool) -> weathrz.weather.WeatherData {
+    weathrz.weather.WeatherData {
+        condition,
+        temperature: if condition.is_snowing() || condition is .FreezingRain { -3.0 } else { 20.0 },
+        precipitation: if condition.is_raining() { 2.5 } else { 0.0 },
+        wind_speed: weathrz.weather.kmh_to_ms(if condition.is_thunderstorm() { 45.0 } else { 10.0 }),
+        wind_direction: 225.0,
+        sun: weathrz.weather.CelestialEvents { is_day: !night },
+        moon_phase: .Some(0.5),
+        humidity: .Some(75.0),
+        timestamp: "simulated",
+    }
+}
+
+/// `condition` is the one simulated, already read from the command line.
+pub fn App.new(
+    config: weathrz.config.Config, move options: Options, condition: Option<weathrz.weather.WeatherCondition>,
+    colors: weathrz.theme.ThemeColors, width: u16, height: u16, now: Now, mut rng: weathrz.rng.Rng,
+) -> App {
+    let place = config.location
+    let location = weathrz.weather.WeatherLocation { latitude: place.latitude, longitude: place.longitude }
+    let simulated = condition is .Some(_)
+    let rates = config.frame_rates()
+    let state = weathrz.app_state.AppState.new(location)
+    state.city_name = place.city.clone()
+    state.location_display = place.display
+    state.hide_location = place.hide
+    state.units = config.units
+    state.icon_mode = config.icon_mode().ok() ?? .Ascii
+    state.glyphs = config.glyph_mode().ok() ?? .Unicode
+    state.spinner_moved_ns = now.ns
+    let app = App {
+        state,
+        animations: weathrz.animation_manager.AnimationManager.new(
+            width, height, options.show_leaves, options.hidden, options.flyers, options.kite, mut rng,
+        ),
+        scene: weathrz.scene.World.new(width, height, options.hidden.decorations),
+        ip_check: weathrz.location_check.IpCheck.new(
+            (place.latitude, place.longitude), weathrz.location_check.place_label(place.city, place.latitude, place.longitude),
+        ),
+        attribution: if simulated { "" } else { "Awaiting weather data" },
+        colors,
+        help_rows: weathrz.help.rows([]),
+        hide_hud: config.hide_hud,
+        dated: options.dated,
+        force_night: options.night,
+        simulated,
+        follows_air: !simulated && options.aqi is .None && !config.hide_hud,
+        aqi: options.aqi,
+        trees: config.trees_setting().ok() ?? .Auto,
+        painted_sky: config.sky.painted,
+        fps: rates.fps,
+        idle_fps: rates.idle_fps,
+        active: weathrz.events.resolve(now.local, options.events),
+        events: options.events,
+    }
+    app.animations.tell(.MoonPhase { phase: weathrz.astro.moon_phase(now.utc) })
+    if condition is .Some(shown) {
+        let weather = simulated_weather(shown, options.night)
+        app.animations.tell(.Rain { intensity: shown.rain_intensity() })
+        app.animations.tell(.Snow { intensity: shown.snow_intensity() })
+        app.animations.tell(.Wind { wind: wind_of(weather) })
+        app.state.update_weather(move weather)
+    } else {
+        app.ask_weather(false)
+    }
+    app.show_aqi_preview()
+    app.ask_air()
+    app
+}
+
+pub fn App.set_help(mut app: App, info: Vec<(str, str)>) { app.help_rows = weathrz.help.rows(info) }
+
+priv fn App.show_aqi_preview(mut app: App) {
+    if app.aqi is .Some(us_aqi) { app.state.set_air_quality(weathrz.weather.AirQuality { us_aqi }) }
+}
+
+priv fn App.ask_weather(mut app: App, fresh: bool) {
+    if app.simulated { return }
+    app.weather_turn += 1
+    app.asks.weather = .Some(weathrz.updates.Ask { turn: app.weather_turn, location: app.state.location, fresh })
+}
+
+priv fn App.ask_air(mut app: App) {
+    if !app.follows_air { return }
+    app.air_turn += 1
+    app.asks.air = .Some(weathrz.updates.Ask { turn: app.air_turn, location: app.state.location })
+}
+
+/// Hands over the requests made since the last call.
+pub fn App.take_asks(mut app: App) -> Asks {
+    let asks = Asks { weather: app.asks.weather, air: app.asks.air }
+    app.asks = Asks {}
+    asks
+}
+
+/// Whether a failed fetch would be better shown with the last saved reading.
+pub fn App.wants_saved(app: App, answer: weathrz.updates.Answer) -> bool {
+    answer.reading is .WeatherFailed { .. } && answer.turn == app.weather_turn && app.state.current_weather is .None
+}
+
+/// Takes in an answer from the background, unless it is to a request that has been replaced.
+pub fn App.receive(
+    mut app: App, move answer: weathrz.updates.Answer, move saved: Option<(weathrz.weather.WeatherData, u64)>, now: Now,
+) {
+    let turn = answer.turn
+    match answer.reading {
+        .Weather { data } => if turn == app.weather_turn {
+            app.attribution = data.attribution.clone()
+            app.apply_weather(data.clone(), now)
+        }
+        .WeatherFailed { why } => if turn == app.weather_turn {
+            let message = match why {
+                .Network(cause) => cause.message()
+                _ => "Failed to fetch weather: $why"
+            }
+            app.attribution = app.weather_failed(message, move saved, now)
+        }
+        .Air { quality } => if turn == app.air_turn { app.state.set_air_quality(quality) }
+        .AirFailed => {}
+    }
+}
+
+fn App.apply_weather(mut app: App, move weather: weathrz.weather.WeatherData, now: Now) {
+    let condition = weather.condition
+    if weather.moon_phase is .Some(phase) { app.animations.tell(.MoonPhase { phase }) }
+    app.animations.tell(.Rain { intensity: condition.rain_intensity() })
+    app.animations.tell(.Snow { intensity: condition.snow_intensity() })
+    app.animations.tell(.Fog { intensity: condition.fog_intensity() })
+    app.animations.tell(.Wind { wind: wind_of(weather) })
+    app.state.update_weather(move weather)
+    app.state.reading_at = .Some(now.real)
+}
+
+/// Keeps showing what is known; answers the note for the corner of the screen.
+fn App.weather_failed(
+    mut app: App, message: str, move saved: Option<(weathrz.weather.WeatherData, u64)>, now: Now,
+) -> str {
+    let note = if app.state.current_weather is .Some(_) {
+        "${weathrz.text.OFFLINE_LAST_READING} · $message"
+    } else if saved is .Some((weather, age)) {
+        app.apply_weather(weather.clone(), now)
+        app.state.reading_at = .Some(now.real.plus(-(age.to_i64() * weathrz.time.SECOND)))
+        "${weathrz.text.OFFLINE_READING_FROM} ${age_text(age)} ${weathrz.text.AGO} · $message"
+    } else {
+        "${weathrz.text.OFFLINE_RETRYING} · $message"
+    }
+    app.state.set_offline_mode(true)
+    note
+}
+
+/// Asks again for air quality once the reading is too old to show.
+pub fn App.drop_stale_air_quality(mut app: App, now: Now) {
+    if app.state.drop_stale_air_quality(now.real) { app.ask_air() }
+}
+
+priv fn App.refresh(mut app: App, now: Now) {
+    if app.simulated { return }
+    if app.last_refresh_ns is .Some(at) && now.ns - at < REFRESH_DEBOUNCE_NS { return }
+    app.last_refresh_ns = .Some(now.ns)
+    app.ask_weather(true)
+    app.ask_air()
+}
+
+priv fn App.switch_to_ip_location(mut app: App) {
+    let .Some(prompt) = app.ip_check.take_prompt() else { return }
+    let location = weathrz.weather.WeatherLocation { latitude: prompt.ip.latitude, longitude: prompt.ip.longitude }
+    let simulated: Option<weathrz.weather.WeatherData> = if app.simulated { app.state.current_weather.clone() } else { .None }
+    app.state.set_location(location, prompt.ip.city.clone())
+    app.events.locate(location.latitude, location.longitude)
+    app.active = weathrz.events.resolve(app.active.now, app.events)
+    if simulated is .Some(weather) { app.state.update_weather(weather.clone()) }
+    app.show_aqi_preview()
+    app.ask_weather(false)
+    app.ask_air()
+}
+
+/// Whether the scene shows a fixed simulated sky instead of the sky over the place.
+priv fn App.has_fixed_sky(app: App) -> bool { app.simulated && !app.dated }
+
+priv fn App.place_the_sky(mut app: App, now: Now) {
+    let place = app.state.location
+    if app.has_fixed_sky() {
+        app.state.sun_sky = .None
+        app.state.moon_sky = .None
+        return
+    }
+    app.state.sun_sky = .Some(weathrz.astro.sun_sky(place.latitude, place.longitude, now.utc))
+    // The moon moves too little in a minute to compute it every frame.
+    let key = (weathrz.util.div_floor(now.utc.seconds(), 60), place.latitude.to_bits(), place.longitude.to_bits())
+    if app.moon_key != .Some(key) {
+        app.moon_key = .Some(key)
+        app.state.moon_sky = .Some(weathrz.astro.moon_sky(place.latitude, place.longitude, now.utc))
+    }
+}
+
+/// Day and night by the real sun, whenever no fresh reading says so.
+fn App.follow_sky(mut app: App, now: Now) {
+    if !app.dated && app.state.current_weather is .Some(_) && !app.state.is_offline { return }
+    let place = app.state.location
+    let is_day = !app.force_night && weathrz.astro.sun_is_up(place.latitude, place.longitude, now.utc)
+    app.animations.tell(.MoonPhase { phase: weathrz.astro.moon_phase(now.utc) })
+    if app.state.weather_conditions.sun.is_day == is_day { return }
+    app.state.weather_conditions.sun.is_day = is_day
+    if app.state.current_weather is .Some(weather) {
+        let shown = weather.clone()
+        shown.sun.is_day = is_day
+        app.state.current_weather = .Some(move shown)
+    }
+    app.state.weather_info_needs_update = true
+}
+
+fn App.garden(app: App, active: weathrz.events.ActiveEvents) -> weathrz.scene.Garden {
+    let place = app.state.location
+    let (freezing, wind) = match app.state.current_weather {
+        .Some(weather) => (weather.temperature < 0.0, wind_of(weather))
+        .None => (false, weathrz.animation.Wind { speed_kmh: 0.0, direction_deg: 270.0 })
+    }
+    let (main, second) = weathrz.scene.trees_for(app.trees, place.latitude, freezing)
+    let sky = app.state.weather_conditions
+    weathrz.scene.Garden {
+        main, second,
+        sway: weathrz.scene.sway(wind.speed_kmh, app.frame),
+        ornaments: if active.has(.ChristmasLights) { .Some(app.frame / ORNAMENT_TWINKLE_FRAMES) } else { .None },
+        yard: weathrz.scene.Yard {
+            wind_kmh: wind.speed_kmh,
+            toward_east: -weathrz.libm.sin(wind.direction_deg * WIND_RADIANS),
+            frame: app.frame,
+            wet: sky.is_raining || sky.is_thunderstorm,
+            road: active.has(.Mudik),
+            seed: weathrz.scene.seed_for(place.latitude, place.longitude),
+        },
+    }
+}
+
+pub fn App.resize(mut app: App, width: u16, height: u16) {
+    app.animations.tell(.Resized { size: weathrz.animation.Size { width, height } })
+}
+
+/// Moves the scene by one tick without drawing it, to keep the pace when frames are few.
+pub fn App.advance_quietly(mut app: App, width: u16, height: u16, mut rng: weathrz.rng.Rng, now: Now) {
+    if width < MIN_SCENE_WIDTH || height < MIN_SCENE_HEIGHT { return }
+    app.follow_sky(now)
+    app.place_the_sky(now)
+    app.active.advance(now.local, app.events)
+    let colors = app.colors.for_time(app.state.weather_conditions.sun.is_day)
+    app.frame += 1
+    app.scene.update_size(width, height)
+    let frame = weathrz.animation_manager.FrameInputs {
+        state: app.state, layout: app.scene.layout(), colors, events: app.active, now_ns: now.ns,
+    }
+    app.animations.advance(frame, mut rng)
+}
+
+priv fn draw_too_small(mut r: weathrz.render.Renderer, color: weathrz.render.Color) {
+    let (width, height) = r.size()
+    let lines = [weathrz.text.PANE_TOO_SMALL.clone(), "${MIN_SCENE_WIDTH}x$MIN_SCENE_HEIGHT or more"]
+    let top = weathrz.util.less16(height, 2) / 2
+    for row in 0..lines.len() {
+        let x = weathrz.util.less16(width, lines[row].len().to_u16()) / 2
+        r.render_line(x, top + row.to_u16(), lines[row], color)
+    }
+}
+
+priv fn App.paint_sky(app: App, mut r: weathrz.render.Renderer, ground_y: u16) {
+    let (_, height) = r.size()
+    let is_day = app.state.weather_conditions.sun.is_day
+    let condition: weathrz.weather.WeatherCondition = match app.state.current_weather { .Some(weather) => weather.condition, .None => .Clear }
+    let elevation: Option<f64> = match app.state.sun_sky {
+        .Some(sky) => if app.force_night { .None } else { .Some(sky.elevation_deg) }
+        .None => .None
+    }
+    if app.state.glyphs is .Ascii {
+        r.paint_backdrop(weathrz.scene.sky_rows(height, ground_y, elevation, is_day, condition))
+        return
+    }
+    // Half blocks give two bands to a row.
+    let bands = weathrz.scene.sky_rows(height * 2, ground_y * 2, elevation, is_day, condition)
+    let upper: Vec<weathrz.render.Color> = []
+    let lower: Vec<weathrz.render.Color> = []
+    for row in 0..height.to_u64() {
+        upper.push(bands[row * 2])
+        lower.push(bands[row * 2 + 1])
+    }
+    r.paint_backdrop_halves(upper, lower)
+}
+
+priv fn App.draw_bar(mut app: App, mut r: weathrz.render.Renderer, colors: weathrz.theme.ElementColors) {
+    let (width, _) = r.size()
+    let x = weathrz.hud.HUD_X
+    for segment in app.state.hud_bar(width) {
+        r.render_line(x, 1, segment.text, weathrz.hud.role_color(segment.role, colors))
+        x = x.saturating_add(weathrz.util.width(segment.text).to_u16())
+    }
+}
+
+priv fn App.details_rows(app: App, now: Now) -> Vec<str> {
+    let .Some(weather) = app.state.current_weather else { return [weathrz.text.LOADING.clone()] }
+    let place = app.state.location
+    weathrz.help.aligned(weathrz.details.rows(weathrz.details.Facts {
+        weather, units: app.state.units,
+        aqi: app.state.fresh_aqi(now.real),
+        sun: app.state.sun_sky,
+        sun_times: weathrz.details.provider_or_computed(weather, place.latitude, place.longitude, now.local, now.utc),
+        moon_phase: .Some(weathrz.astro.moon_phase(now.utc)),
+        now: weathrz.details.local_now(weather, now.local, now.utc),
+    }))
+}
+
+/// A framed card in the middle of the pane, over everything else.
+priv fn draw_card(mut r: weathrz.render.Renderer, title: str, rows: Vec<str>, color: weathrz.render.Color) {
+    let (width, height) = r.size()
+    let lines = weathrz.help.framed(title, rows, width, height)
+    let top = weathrz.util.less16(height, lines.len().to_u16()) / 2
+    for row in 0..lines.len() {
+        let wide = weathrz.util.width(lines[row]).to_u16()
+        let x = weathrz.util.less16(width, wide) / 2
+        let y = top + row.to_u16()
+        for column in x..x + wide { r.mark_solid(column, y) }
+        r.render_line(x, y, lines[row], color)
+    }
+}
+
+pub fn App.draw_frame(mut app: App, mut r: weathrz.render.Renderer, mut rng: weathrz.rng.Rng, now: Now) {
+    app.follow_sky(now)
+    let age: Option<str> = if app.state.is_offline && app.state.reading_at is .Some(at) && now.real.ms >= at.ms {
+        .Some("${age_text((now.real.since(at) / weathrz.time.SECOND).to_u64())} ${weathrz.text.AGO}")
+    } else { .None }
+    app.state.set_offline_age(move age)
+    app.place_the_sky(now)
+    app.active.advance(now.local, app.events)
+    r.clear()
+    let is_day = app.state.weather_conditions.sun.is_day
+    let colors = calm_colors(app.colors.for_time(is_day), app.active.calm())
+    let (width, height) = r.size()
+    if width < MIN_SCENE_WIDTH || height < MIN_SCENE_HEIGHT {
+        draw_too_small(mut r, colors.hud_location)
+        return
+    }
+    app.frame += 1
+    let garden = app.garden(app.active)
+    app.scene.update_size(width, height)
+    let layout = app.scene.layout()
+    let painted = app.painted_sky && r.can_paint()
+    if painted { app.paint_sky(mut r, layout.ground_y) }
+
+    let frame = weathrz.animation_manager.FrameInputs { state: app.state, layout, colors, events: app.active, now_ns: now.ns }
+    app.animations.render(mut r, .Background, frame, mut rng)
+    let glow_windows = painted && !is_day && !app.active.calm()
+    app.scene.render(mut r, weathrz.scene.SceneContext { colors, garden, glow_windows })
+    app.animations.render(mut r, .PostScene, frame, mut rng)
+    app.animations.render(mut r, .Foreground, frame, mut rng)
+
+    app.state.set_greeting(weathrz.hud.greeting_of(app.active))
+    app.state.update_loading_animation(now.ns)
+    app.state.update_cached_info(now.real)
+    if !app.hide_hud { app.draw_bar(mut r, colors) }
+    app.ip_check.poll(now.ns)
+    if app.ip_check.text(now.ns) is .Some(prompt) { r.render_line(2, 2, prompt, colors.hud_location) }
+    if app.help_open {
+        draw_card(mut r, weathrz.text.HELP_TITLE, app.help_rows, colors.hud)
+    } else if app.details_open {
+        draw_card(mut r, weathrz.text.DETAILS_TITLE, app.details_rows(now), colors.hud)
+    }
+    let note_x = weathrz.util.less16(width, (weathrz.util.width(app.attribution) + 2).to_u16())
+    r.render_line(note_x, height - 1, app.attribution, colors.attribution)
+}
+
+/// Acts on a key; true to quit.
+pub fn App.press(mut app: App, code: u32, ctrl: bool, now: Now) -> bool {
+    app.ip_check.poll(now.ns)
+    if app.ip_check.text(now.ns) is .Some(_) {
+        match weathrz.location_check.choice_for_key(code, ctrl) {
+            .Some(.Quit) => return true
+            .Some(.Ip) => app.switch_to_ip_location()
+            .Some(.Config) => app.ip_check.dismiss()
+            .None => {}
+        }
+        return false
+    }
+    match code {
+        'q' | 'Q' => return true
+        'c' => return ctrl
+        '?' => {
+            app.help_open = !app.help_open
+            app.details_open = false
+        }
+        'i' | 'I' => {
+            app.details_open = !app.details_open
+            app.help_open = false
+        }
+        'r' | 'R' => app.refresh(now)
+        _ => if code == weathrz.term.ESCAPE {
+            app.help_open = false
+            app.details_open = false
+        }
+    }
+    false
+}
+
+/// How long to wait for a key after this frame, and how many ticks the next one stands for.
+pub fn App.pace(app: App) -> (u64, u32) { frame_plan(app.focused, app.fps, app.idle_fps) }

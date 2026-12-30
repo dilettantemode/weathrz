@@ -1,0 +1,27 @@
+namespace weathrz.weather
+
+/// Whether a saved reading comes from a version that did not keep the hours ahead.
+pub fn predates_the_outlook(data: WeatherData, provider: Provider) -> bool {
+    provider == .OpenMeteo && data.outlook.is_empty() && data.feels_like is .None
+}
+
+/// The weather at a place now. Unless `fresh`, a reading saved in the last five minutes will
+/// do; setting `CACHE_DISABLED` turns that off. A new reading is saved for next time.
+pub fn fetch_current(
+    location: WeatherLocation, units: WeatherUnits, provider: Provider,
+    met_office: weathrz.config.MetOfficeConfig, fresh: bool,
+) -> WeatherData
+    needs { weathrz.http.Http, std.sys.Fs, std.sys.Env, std.sys.Clock }
+    fails { weathrz.error.WeatherError }
+{
+    if !fresh && std.sys.Env.var("CACHE_DISABLED") is .None {
+        let saved = weathrz.cache.fresh_weather(location.latitude, location.longitude, provider)
+        if saved is .Some(data) && !predates_the_outlook(data, provider) { return data.clone() }
+    }
+    let data = match provider {
+        .OpenMeteo => fetch_open_meteo(location, units) catch { e => fail .Network(e) }
+        .MetOffice => fetch_met_office(location, units, met_office)?
+    }
+    weathrz.cache.save_weather(data, location.latitude, location.longitude, provider)
+    data
+}

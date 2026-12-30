@@ -1,0 +1,312 @@
+namespace weathrz.hud
+
+priv fn reading(condition: weathrz.weather.WeatherCondition, is_day: bool) -> weathrz.weather.WeatherData {
+    weathrz.weather.WeatherData {
+        condition,
+        temperature: 28.0,
+        precipitation: 0.2,
+        wind_speed: 2.5,
+        wind_direction: 0.0,
+        sun: weathrz.weather.CelestialEvents { is_day },
+    }
+}
+
+priv fn nerd(weather: weathrz.weather.WeatherData, location: Option<str>) -> Vec<HudSegment> {
+    weather_segments(weather, weathrz.weather.METRIC, false, location, .None, .Nerd)
+}
+
+priv fn ascii(weather: weathrz.weather.WeatherData, units: weathrz.weather.WeatherUnits) -> Vec<HudSegment> {
+    weather_segments(weather, units, false, .None, .None, .Ascii)
+}
+
+priv fn texts(bar: Vec<HudSegment>) -> Vec<str> { bar.map { part => part.text.clone() } }
+
+priv fn roles_of(bar: Vec<HudSegment>) -> Vec<HudRole> {
+    let roles: Vec<HudRole> = []
+    for part in bar { if part.role != .Separator { roles.push(part.role) } }
+    roles
+}
+
+priv fn bar_width(bar: Vec<HudSegment>) -> u16 {
+    let used = HUD_X.to_u64()
+    for part in bar { used += weathrz.util.width(part.text) }
+    used.to_u16()
+}
+
+priv fn shows_uv(bar: Vec<HudSegment>) -> bool { bar.find_index({ part => part.role is .Uv(_) }) is .Some(_) }
+
+priv fn pumpkin() -> Option<Greeting> {
+    .Some(Greeting { icon: '\u{f0bbf}', text: "Happy Halloween", short: .None })
+}
+
+priv fn with_greeting(
+    greeting: Option<Greeting>, mode: weathrz.config.IconMode, move rest: Vec<HudSegment>,
+) -> Vec<HudSegment> {
+    let bar = greeting_segments(greeting, mode)
+    bar.append_move(move rest)
+    bar
+}
+
+test "every condition has an icon for day and night" {
+    let expected: [(weathrz.weather.WeatherCondition, str, str); 14] = [
+        (.Clear, "\u{e30d}", "\u{e32b}"),
+        (.PartlyCloudy, "\u{e302}", "\u{e37e}"),
+        (.Cloudy, "\u{e312}", "\u{e312}"),
+        (.Overcast, "\u{e312}", "\u{e312}"),
+        (.Fog, "\u{e313}", "\u{e313}"),
+        (.Drizzle, "\u{e31b}", "\u{e31b}"),
+        (.Rain, "\u{e318}", "\u{e318}"),
+        (.RainShowers, "\u{e319}", "\u{e319}"),
+        (.FreezingRain, "\u{e316}", "\u{e316}"),
+        (.Snow, "\u{e31a}", "\u{e31a}"),
+        (.SnowGrains, "\u{e31a}", "\u{e31a}"),
+        (.SnowShowers, "\u{e31a}", "\u{e31a}"),
+        (.Thunderstorm, "\u{e31d}", "\u{e31d}"),
+        (.ThunderstormHail, "\u{e314}", "\u{e314}"),
+    ]
+    assert expected.len() == weathrz.weather.CONDITIONS.len()
+    for entry in expected {
+        assert condition_icon(entry.0, true) == entry.1
+        assert condition_icon(entry.0, false) == entry.2
+    }
+}
+
+test "parts come in the order condition, temperature, wind, rain, place" {
+    let bar = nerd(reading(.Rain, true), .Some("Jakarta"))
+    assert bar.map { part => part.role } == [
+        .Condition, .Separator, .Temp, .Separator, .Wind, .Separator, .Precip, .Separator, .Location,
+    ]
+    assert texts(bar) == [
+        "\u{e318} Rain",
+        "   ",
+        "\u{e350} 28.0°C",
+        "   ",
+        "\u{e34b} 9.0 km/h",
+        "   ",
+        "\u{e371} 0.2 mm",
+        "   ",
+        "\u{f041} Jakarta",
+    ]
+}
+
+test "being offline and a hidden place change the ends" {
+    let bar = weather_segments(reading(.Clear, false), weathrz.weather.IMPERIAL, true, .None, .None, .Nerd)
+    assert bar[0].role == .Offline && bar[0].text == "OFFLINE"
+    assert bar[bar.len() - 1].role == .Precip
+    assert texts(bar).contains("\u{e32b} Clear")
+    assert texts(bar).find_index({ text => text.ends_with("°F") }) is .Some(_)
+    assert texts(bar).find_index({ text => text.ends_with(" mph") }) is .Some(_)
+    assert texts(bar).find_index({ text => text.ends_with(" in") }) is .Some(_)
+}
+
+test "each role has its own colour in the theme" {
+    let colors = weathrz.theme.default_colors().day
+    assert role_color(.Plain, colors) == colors.hud
+    assert role_color(.Condition, colors) == colors.hud_condition
+    assert role_color(.Temp, colors) == colors.hud_temp
+    assert role_color(.Wind, colors) == colors.hud_wind
+    assert role_color(.Precip, colors) == colors.hud_precip
+    assert role_color(.Location, colors) == colors.hud_location
+    assert role_color(.Offline, colors) == colors.hud_offline
+    assert role_color(.Greeting, colors) == colors.hud_greeting
+    assert role_color(.Humidity, colors) == colors.hud_humidity
+    assert role_color(.Aqi(.Good), colors) == colors.aqi[0]
+    assert role_color(.Aqi(.Hazardous), colors) == colors.aqi[5]
+}
+
+test "a long greeting shortens before anything else goes" {
+    let nyepi: Option<Greeting> = .Some(Greeting {
+        icon: '\u{f0594}', text: "Day of Silence · Saka New Year 1949", short: .Some("Day of Silence"),
+    })
+    let plain = "Weather: Clear | Temp: 28.0°C"
+    let words = with_greeting(nyepi, .Ascii, [segment(.Plain, plain.clone())])
+    assert texts(fit(words, 120, .Ascii)) == texts(words)
+    assert texts(fit(words, 60, .Ascii)) == ["Day of Silence | ", plain.clone()]
+    assert texts(fit(words, 40, .Ascii)) == [plain]
+    let icons = with_greeting(nyepi, .Nerd, nerd(reading(.Clear, false), .Some("Jakarta")))
+    let width = bar_width(icons) - weathrz.util.width(icons[0].text).to_u16() + 20
+    assert fit(icons, width, .Nerd)[0].text == "\u{f0594} Day of Silence"
+}
+
+test "the greeting follows the icon mode" {
+    assert greeting_segments(.None, .Nerd).is_empty()
+    let icons = greeting_segments(pumpkin(), .Nerd)
+    assert texts(icons) == ["\u{f0bbf} Happy Halloween", "   "]
+    assert icons[0].role == .Greeting
+    assert texts(greeting_segments(pumpkin(), .Ascii)) == ["Happy Halloween | "]
+}
+
+test "the greeting shrinks or goes only when the bar is too wide" {
+    let icons = with_greeting(pumpkin(), .Nerd, nerd(reading(.Clear, false), .Some("Jakarta")))
+    assert fit(icons, 200, .Nerd) == icons
+    let narrow = fit(icons, 60, .Nerd)
+    assert narrow[0].text == "\u{f0bbf}"
+    assert narrow.slice(1, narrow.len()) == icons.slice(1, icons.len())
+
+    let words = with_greeting(pumpkin(), .Ascii, [segment(.Plain, "Weather: Clear | Temp: 28.0°C")])
+    assert fit(words, 200, .Ascii) == words
+    assert fit(words, 30, .Ascii) == words.slice(1, words.len())
+
+    let plain: Vec<HudSegment> = [segment(.Plain, "x".repeat(100))]
+    assert fit(plain, 40, .Ascii) == plain
+}
+
+priv fn jakarta_bar(aqi: Option<u16>, mode: weathrz.config.IconMode) -> Vec<HudSegment> {
+    let weather = weathrz.weather.WeatherData {
+        temperature: 33.1, wind_speed: 9.1 / 3.6, precipitation: 0.0, humidity: .Some(58.4), ..reading(.Clear, true)
+    }
+    with_greeting(
+        pumpkin(), mode, weather_segments(weather, weathrz.weather.METRIC, false, .Some("Jakarta"), aqi, mode),
+    )
+}
+
+test "without icons the bar spells everything out" {
+    let bar = jakarta_bar(.Some(212), .Ascii)
+    let line = weathrz.util.join(texts(bar).slice(1, bar.len()), "")
+    let first = "Weather: Clear | Temp: 33.1°C | Wind: 9.1km/h | Precip: 0.0mm | Humidity: 58%"
+    let rest = "AQI: 212 very unhealthy | Location: Jakarta | Press 'q' to quit, '?' for help"
+    assert line == "$first | $rest"
+    assert bar[bar.len() - 1].role == .Hint
+}
+
+test "without icons the quit hint goes first and the greeting last" {
+    let full = jakarta_bar(.Some(212), .Ascii)
+    assert fit(full, bar_width(full), .Ascii) == full
+
+    let no_hint = fit(full, bar_width(full) - 1, .Ascii)
+    assert !roles_of(no_hint).contains(.Hint)
+    assert roles_of(no_hint).contains(.Location)
+    assert no_hint[0].role == .Greeting
+
+    let no_location = fit(full, bar_width(no_hint) - 1, .Ascii)
+    assert !roles_of(no_location).contains(.Location)
+    assert no_location[0].role == .Greeting
+
+    let no_wind = fit(full, bar_width(no_location) - 1, .Ascii)
+    let no_precip = fit(full, bar_width(no_wind) - 1, .Ascii)
+    assert no_precip[0].role == .Greeting
+    assert !roles_of(no_precip).contains(.Precip)
+
+    let minimal = fit(full, bar_width(no_precip) - 1, .Ascii)
+    assert roles_of(minimal) == [.Condition, .Temp, .Humidity, .Aqi(.VeryUnhealthy)]
+    assert fit(full, 110, .Ascii)[0].role == .Greeting
+}
+
+test "humidity and air quality sit between the rain and the place" {
+    let bar = jakarta_bar(.Some(212), .Nerd)
+    assert roles_of(bar) == [
+        .Greeting, .Condition, .Temp, .Wind, .Precip, .Humidity, .Aqi(.VeryUnhealthy), .Location,
+    ]
+    assert texts(bar).contains("\u{e373} 58%")
+    assert texts(bar).contains("\u{f0d43} 212 \u{f157c}")
+    let without = jakarta_bar(.None, .Nerd)
+    assert !roles_of(without).contains(.Aqi(.Good))
+    assert roles_of(without).len() == 7
+}
+
+test "every air quality band has its face" {
+    assert aqi_face(.Good) == "\u{f0c71}"
+    assert aqi_face(.Moderate) == "\u{f0c74}"
+    assert aqi_face(.Sensitive) == "\u{f0f4c}"
+    assert aqi_face(.Unhealthy) == "\u{f1586}"
+    assert aqi_face(.VeryUnhealthy) == "\u{f157c}"
+    assert aqi_face(.Hazardous) == "\u{f068c}"
+}
+
+test "with icons the bar sheds its parts in order" {
+    let full = jakarta_bar(.Some(212), .Nerd)
+    assert fit(full, bar_width(full), .Nerd) == full
+
+    let icon = fit(full, bar_width(full) - 1, .Nerd)
+    assert icon[0].text == "\u{f0bbf}"
+    assert roles_of(icon).contains(.Location)
+
+    let no_location = fit(full, bar_width(icon) - 1, .Nerd)
+    assert !roles_of(no_location).contains(.Location)
+    assert roles_of(no_location).contains(.Wind)
+
+    let no_wind = fit(full, bar_width(no_location) - 1, .Nerd)
+    assert !roles_of(no_wind).contains(.Wind)
+    assert roles_of(no_wind).contains(.Precip)
+
+    let minimal = fit(full, bar_width(no_wind) - 1, .Nerd)
+    assert roles_of(minimal) == [.Greeting, .Condition, .Temp, .Humidity, .Aqi(.VeryUnhealthy)]
+    assert fit(full, 10, .Nerd) == minimal
+    for i in 1..minimal.len() { assert minimal[i - 1].role != .Separator || minimal[i].role != .Separator }
+}
+
+/// A partly cloudy morning with these chances of rain from noon on.
+priv fn morning(chances: [Option<u8>], codes: [i32]) -> weathrz.weather.WeatherData {
+    let outlook: Vec<weathrz.weather.HourPoint> = []
+    for i in 0..chances.len() {
+        outlook.push(weathrz.weather.HourPoint {
+            time: "2026-10-21T${12 + i}:00",
+            probability: chances[i],
+            code: if i < codes.len() { codes[i] } else { 2 },
+            precipitation: 0.0,
+        })
+    }
+    weathrz.weather.WeatherData { timestamp: "2026-10-21T11:40", outlook, ..reading(.PartlyCloudy, true) }
+}
+
+test "feels like shows only when it differs by two degrees" {
+    let weather = reading(.Clear, true)
+    weather.feels_like = .Some(33.4)
+    assert texts(nerd(weather, .None)).contains("\u{e350} 28.0°C (feels 33°)")
+    assert texts(ascii(weather, weathrz.weather.IMPERIAL)).contains("Temp: 82.4°F (feels 92°)")
+    weather.feels_like = .Some(29.5)
+    assert texts(nerd(weather, .None)).contains("\u{e350} 28.0°C")
+}
+
+test "rain ahead replaces the dry amount" {
+    let weather = morning([.Some(20), .Some(73)], [])
+    let bar = nerd(weather, .None)
+    assert texts(bar).contains("\u{e37c} rain ~12:00 · 73%")
+    assert !roles_of(bar).contains(.Precip)
+    let storm = morning([.Some(60), .Some(80)], [80, 95])
+    assert texts(nerd(storm, .None)).contains("\u{e31d} storms soon · 60%")
+    assert texts(ascii(weather, weathrz.weather.METRIC)).contains("Rain ~12:00 · 73%")
+}
+
+test "a dry outlook hides the amount and no outlook keeps it" {
+    let dry = roles_of(nerd(morning([.Some(10), .Some(20)], []), .None))
+    assert !dry.contains(.Precip)
+    assert !dry.contains(.Outlook)
+    assert roles_of(nerd(reading(.Clear, true), .None)).contains(.Precip)
+}
+
+test "rain now says when it eases" {
+    let wet = morning([.Some(90), .Some(20)], [])
+    wet.condition = .Rain
+    assert texts(nerd(wet, .None)).contains("\u{e371} 0.2 mm · until ~12:00")
+}
+
+test "UV shows by day from three and leaves first when narrow" {
+    let weather = reading(.Clear, true)
+    weather.uv_index = .Some(7.6)
+    let bar = nerd(weather, .Some("Jakarta"))
+    assert roles_of(bar).contains(.Uv(3))
+    assert texts(bar).contains("\u{f17fe} UV 8")
+    let narrow = fit(bar, bar_width(bar) - 1, .Nerd)
+    assert !shows_uv(narrow)
+    assert roles_of(narrow).contains(.Location)
+    weather.uv_index = .Some(2.4)
+    assert !shows_uv(nerd(weather, .None))
+    let night = reading(.Clear, false)
+    night.uv_index = .Some(9.0)
+    assert !shows_uv(nerd(night, .None))
+    assert uv_tier(5.4) == .Some(1)
+    assert uv_tier(5.6) == .Some(2)
+    assert uv_tier(11.0) == .Some(4)
+}
+
+test "the bar greets with the holiday that is on" {
+    let indonesia = weathrz.events.EventSettings.in_country("ID")
+    let halloween = weathrz.events.resolve(weathrz.time.Civil.of(2026, 10, 31, 10, 0), indonesia)
+    assert greeting_of(halloween) == pumpkin()
+    let nyepi = weathrz.events.resolve(weathrz.time.Civil.of(2027, 3, 8, 12, 0), indonesia)
+    assert greeting_of(nyepi) == .Some(Greeting {
+        icon: '\u{f0594}', text: "Day of Silence · Saka New Year 1949", short: .Some("Day of Silence"),
+    })
+    assert greeting_of(weathrz.events.ActiveEvents.none()) == .None
+}

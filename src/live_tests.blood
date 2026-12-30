@@ -1,0 +1,24 @@
+namespace weathrz.live
+
+/// The size settled on when the terminal reports `sizes` one after another, then the last for ever,
+/// and how often it was asked.
+priv fn settled(sizes: [(u16, u16)]) -> ((u16, u16), u64) needs { std.sys.Clock } {
+    let asked = std.sync.Atomic.new(0u64)
+    let size = settled_size({ =>
+        let n = asked.fetch_add(1, .Relaxed)
+        sizes[std.num.min(n, sizes.len() - 1)]
+    }, 2_000_000_000, 25_000_000)
+    (size, asked.load(.Relaxed))
+}
+
+test "a new pane is waited for until it has a size" {
+    provide { std.sys.Clock.Test } { assert settled([(0, 0), (0, 0), (120, 30)]) == ((120, 30), 3) }
+}
+
+test "a terminal with a size is not waited for" {
+    provide { std.sys.Clock.Test } { assert settled([(80, 24)]) == ((80, 24), 1) }
+}
+
+test "after two seconds the last answer has to do" {
+    provide { std.sys.Clock.Test } { assert settled([(0, 0)]) == ((0, 0), 81) }
+}

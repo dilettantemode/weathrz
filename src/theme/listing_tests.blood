@@ -1,0 +1,60 @@
+namespace weathrz.theme
+
+test "the listing shows built-ins, overrides and user themes" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/themes")?
+        std.sys.write_text("/themes/tokyo-night.toml", "[day.elements]\nroof = \"#010203\"\n")?
+        std.sys.write_text("/themes/mine.toml", "name = \"Mine\"\n")?
+        std.sys.write_text("/themes/Bad Name.toml", "")?
+        std.sys.write_text("/themes/notes.txt", "")?
+        let listing = list_themes(.Some("/themes"))
+        assert listing.map { theme => theme.id.clone() } == [
+            "default",
+            "tokyo-night",
+            "terminal",
+            "catppuccin-mocha",
+            "catppuccin-latte",
+            "gruvbox",
+            "kanagawa",
+            "mine",
+            "Bad Name",
+        ]
+        assert listing[0].source == .Builtin
+        assert listing[1].source == .BuiltinWithOverride("/themes/tokyo-night.toml")
+        assert listing[7].source == .User("/themes/mine.toml")
+        assert listing[8].source == .Ignored("/themes/Bad Name.toml")
+        let lines = format_listing(listing, .None).lines()
+        assert lines.len() == 9
+        assert lines[0] == "default           built-in"
+        assert lines[1] == "tokyo-night       built-in, user override (/themes/tokyo-night.toml)"
+        assert lines[7] == "mine              user (/themes/mine.toml)"
+        assert lines[8] == "Bad Name          ignored: invalid id (use a-z, 0-9 and '-') (/themes/Bad Name.toml)"
+    }
+}
+
+test "the listing marks an override that can't be parsed as ignored" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/themes")?
+        std.sys.write_text("/themes/gruvbox.toml", "[day.elements\n")?
+        let gruvbox = list_themes(.Some("/themes"))[5].clone()
+        assert gruvbox.id == "gruvbox"
+        assert gruvbox.source == .BuiltinWithIgnoredOverride("/themes/gruvbox.toml")
+        assert format_listing([gruvbox], .None)
+            == "gruvbox           built-in (override ignored: invalid TOML, see warning: /themes/gruvbox.toml)"
+    }
+}
+
+test "a path under the home directory is shortened" {
+    let home: Option<str> = .Some("/home/someone")
+    assert display_path("/home/someone/.config/weathr/themes/x.toml", home) == "~/.config/weathr/themes/x.toml"
+    assert display_path("/home/someone-else/x.toml", home) == "/home/someone-else/x.toml"
+    assert display_path("/etc/x.toml", home) == "/etc/x.toml"
+    assert display_path("/etc/x.toml", .None) == "/etc/x.toml"
+}
+
+test "without a themes directory only built-ins are listed" {
+    provide { std.sys.MemFs } {
+        assert list_themes(.None).len() == BUILTIN.len()
+        assert list_themes(.Some("/nowhere")).len() == BUILTIN.len()
+    }
+}

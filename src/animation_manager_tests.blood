@@ -1,0 +1,80 @@
+namespace weathrz.animation_manager
+
+priv fn manager(hide: Vec<str>) -> AnimationManager {
+    let rng = weathrz.rng.Rng.from_seed(1)
+    let hidden = weathrz.hide.HideSet.parse(hide).0
+    AnimationManager.new(120, 40, false, hidden, weathrz.animation.FlyerSettings.new(), false, mut rng)
+}
+
+priv fn ids(slots: Vec<Slot>) -> Vec<str> { [slot.id.clone() for slot in slots] }
+
+test "hidden systems are left out" {
+    let shown = ids(manager(["birds", "airplanes"]).slots)
+    assert !shown.contains("birds") && !shown.contains("airplanes")
+    assert shown.contains("rain")
+    assert shown.len() == 27
+}
+
+test "with nothing hidden every system is there" { assert manager([]).slots.len() == 29 }
+
+test "the kite is its own system" {
+    let shown = ids(manager(["kite"]).slots)
+    assert !shown.contains("kite") && shown.contains("airplanes")
+    assert shown.len() == 28
+}
+
+priv fn stub(index: u64, id: str, before: Option<str>) -> Slot {
+    Slot { index, id: id.clone(), layer: .Background, drawn_before: before.clone(), quiet_when_calm: false }
+}
+
+test "a system can ask to be drawn before another" {
+    let slots: Vec<Slot> = [stub(0, "sun", .None), stub(1, "clouds", .None), stub(2, "rain", .None), stub(3, "airplanes", .Some("clouds"))]
+    assert ids(draw_order(slots)) == ["sun", "airplanes", "clouds", "rain"]
+    slots[3].layer = .Foreground
+    assert ids(draw_order(slots)) == ["sun", "clouds", "rain", "airplanes"]
+}
+
+priv fn flying_before_clouds(id: str) -> bool {
+    let rng = weathrz.rng.Rng.from_seed(1)
+    let flyers = weathrz.animation.FlyerSettings { preview: .Some(id.clone()), ..weathrz.animation.FlyerSettings.new() }
+    let nothing_hidden = weathrz.hide.HideSet.parse([]).0
+    let m = AnimationManager.new(120, 40, false, nothing_hidden, flyers, false, mut rng)
+    let r = weathrz.render.Renderer.headless(120, 40)
+    let state = weathrz.app_state.AppState.new(weathrz.weather.WeatherLocation { latitude: 1.0, longitude: 2.0 })
+    let world = weathrz.scene.World.new(120, 40, nothing_hidden.decorations)
+    let colors = weathrz.theme.default_colors().day
+    let events = weathrz.events.ActiveEvents.none()
+    for i in 0..90 {
+        let frame = FrameInputs { state, layout: world.layout(), colors, events, now_ns: i * 33_333_333 }
+        m.render(mut r, .Background, frame, mut rng)
+    }
+    (position(m.drawn, "airplanes") ?? 99) < (position(m.drawn, "clouds") ?? 0)
+}
+
+test "a high flyer goes behind the clouds and a low one in front" {
+    assert flying_before_clouds("airliner")
+    assert !flying_before_clouds("biplane")
+}
+
+test "hiding the moon keeps the moon biker home" {
+    let flyers = weathrz.animation.FlyerSettings.new()
+    assert for_hidden(weathrz.hide.HideSet.parse(["moon"]).0, flyers).moon_hidden
+    assert !for_hidden(weathrz.hide.HideSet.parse([]).0, flyers).moon_hidden
+}
+
+test "a day of silence quiets the sky traffic, the smoke and the noise" {
+    let all = manager([]).slots
+    for id in CALM_QUIET { assert ids(all).contains(id) }
+    for id in ["airplanes", "birds", "chimney_smoke", "kite", "fireworks"] {
+        assert all[position(all, id) ?? 0].quiet_when_calm
+    }
+    for id in ["rain", "stars", "moon", "clouds", "fireflies"] {
+        assert !all[position(all, id) ?? 0].quiet_when_calm
+    }
+    assert calm_in_march(8, 21) && !calm_in_march(9, 7)
+}
+
+/// Whether someone in Indonesia keeps silence in this hour of March 2027, when Nyepi is on the 8th.
+priv fn calm_in_march(day: u32, hour: u32) -> bool {
+    weathrz.events.resolve(weathrz.time.Civil.of(2027, 3, day, hour, 0), weathrz.events.EventSettings.in_country("ID")).calm()
+}

@@ -1,0 +1,85 @@
+/// Finds the gas bag in the picture of a blimp, balloon or airship, so it can be filled in.
+namespace weathrz.animation
+
+/// For each row, the first and last column to fill, and the row that wears the stripe.
+@derive(Eq)
+pub struct Envelope {
+    pub spans: Vec<Option<(u64, u64)>>
+    pub stripe: Option<u64>
+}
+
+priv fn inked(row: Vec<u32>, x: u64) -> bool { x < row.len() && row[x] != ' ' }
+
+/// The first and last drawn columns of a row.
+priv fn inked_span(row: Vec<u32>) -> Option<(u64, u64)> {
+    let span: Option<(u64, u64)> = .None
+    for x in 0..row.len() {
+        if row[x] == ' ' { continue }
+        span = .Some((if span is .Some(seen) { seen.0 } else { x }, x))
+    }
+    span
+}
+
+/// The open cells joined to this one as `(column, row)`, closing each as it is taken.
+priv fn take_part(mut open: Vec<Vec<bool>>, x: u64, y: u64) -> Vec<(u64, u64)> {
+    let part: Vec<(u64, u64)> = []
+    let stack: Vec<(u64, u64)> = [(x, y)]
+    while stack.try_pop() is .Some(at) {
+        let (cx, cy) = at
+        if cy >= open.len() || cx >= open[cy].len() || !open[cy][cx] { continue }
+        open[cy][cx] = false
+        part.push(at)
+        stack.push((cx + 1, cy))
+        stack.push((cx, cy + 1))
+        if cx > 0 { stack.push((cx - 1, cy)) }
+        if cy > 0 { stack.push((cx, cy - 1)) }
+    }
+    part
+}
+
+/// The largest hollow in the picture: joined cells inside the outline that nothing is drawn on.
+priv fn largest_hollow(grid: Vec<Vec<u32>>, solid: Vec<Vec<bool>>) -> Vec<(u64, u64)> {
+    let open: Vec<Vec<bool>> = []
+    for y in 0..solid.len() {
+        let row: Vec<bool> = []
+        for x in 0..solid[y].len() { row.push(solid[y][x] && !inked(grid[y], x)) }
+        open.push(move row)
+    }
+    let largest: Vec<(u64, u64)> = []
+    for y in 0..open.len() {
+        for x in 0..open[y].len() {
+            if !open[y][x] { continue }
+            let part = take_part(mut open, x, y)
+            if part.len() > largest.len() { largest = move part }
+        }
+    }
+    largest
+}
+
+/// `grid` is the picture by rows, `solid` says which of its cells are inside the outline.
+pub fn find_envelope(grid: Vec<Vec<u32>>, solid: Vec<Vec<bool>>) -> Envelope {
+    let hollow = largest_hollow(grid, solid)
+    let spans: Vec<Option<(u64, u64)>> = []
+    let bag_rows: Vec<u64> = []
+    for y in 0..grid.len() {
+        let first = std.u64.MAX
+        let last: u64 = 0
+        for cell in hollow {
+            if cell.1 != y { continue }
+            first = std.num.min(first, cell.0)
+            last = std.num.max(last, cell.0)
+        }
+        if first > last {
+            spans.push(.None)
+            continue
+        }
+        while first > 0 && inked(grid[y], first - 1) { first -= 1 }
+        while inked(grid[y], last + 1) { last += 1 }
+        spans.push(.Some((first, last)))
+        bag_rows.push(y)
+    }
+    if bag_rows.is_empty() { return Envelope { spans: move spans, stripe: .None } }
+    // What hangs under the bag, a gondola or a basket, is filled too.
+    for y in bag_rows[bag_rows.len() - 1] + 1..grid.len() { spans[y] = inked_span(grid[y]) }
+    Envelope { spans: move spans, stripe: .Some(bag_rows[bag_rows.len() / 2]) }
+}

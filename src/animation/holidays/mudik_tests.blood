@@ -1,0 +1,80 @@
+namespace weathrz.animation
+
+priv fn one_car(x: f32, letter: u32) -> MudikCars {
+    let road = MudikCars.new()
+    road.cars.push(MudikCar { x, letter })
+    road
+}
+
+test "the car's mask copies it" {
+    assert_holiday_mask_fits(CAR, CAR_MASK.replace("X", "r"))
+    let widest: u64 = 0
+    for row in CAR.lines() { widest = std.num.max(widest, row.len()) }
+    assert widest.to_f32() == CAR_WIDTH
+    assert CAR.lines().len() == CAR_ROWS
+}
+
+test "traffic drives out of town without bumping" {
+    let rng = weathrz.rng.Rng.from_seed(9)
+    let road = MudikCars.new()
+    let most: u64 = 0
+    for _ in 0..4000 {
+        advance_cars(mut road, true, 110, mut rng)
+        most = std.num.max(most, road.cars.len())
+        for i in 1..road.cars.len() { assert road.cars[i - 1].x - road.cars[i].x >= CAR_WIDTH + FOLLOWING_DISTANCE }
+    }
+    assert most >= 2
+    for _ in 0..600 { advance_cars(mut road, false, 110, mut rng) }
+    assert road.cars.is_empty()
+}
+
+test "a car waits until the one ahead has moved off" {
+    let rng = weathrz.rng.Rng.from_seed(11)
+    let road = one_car(-CAR_WIDTH + 2.0, 'r')
+    advance_cars(mut road, true, 110, mut rng)
+    assert road.cars.len() == 1
+    while road.cars[0].x < FOLLOWING_DISTANCE - CAR_SPEED {
+        advance_cars(mut road, true, 110, mut rng)
+        assert road.cars.len() == 1
+    }
+    advance_cars(mut road, true, 110, mut rng)
+    assert road.cars.len() == 2
+}
+
+test "cars ride the soil rows in their own colour" {
+    let wheels: u64 = 0
+    let blue = false
+    for cell in placed_cars(one_car(20.0, 'b'), 26, HOLIDAY_PANE) {
+        assert cell.y >= 26 && cell.y <= 28
+        assert cell.x >= 20 && cell.x < 30
+        assert cell.letter != 'X'
+        if cell.letter == 'b' { blue = true }
+        if cell.ch == 'O' { wheels += 1 }
+    }
+    assert blue
+    assert wheels == 2
+}
+
+test "the road needs three soil rows and the mudik week" {
+    assert car_lane_top(25, 32) == .Some(26)
+    assert car_lane_top(25, 29) == .Some(26)
+    assert car_lane_top(25, 28) == .None
+    let stage = Stage.new(110, 32)
+    stage.state.weather_conditions.is_raining = true
+    let road = MudikCars.new()
+    assert !road.is_active(stage.context())
+    stage.events = holidays_on("ID", 2027, 3, 5, 10)
+    assert road.is_active(stage.context())
+}
+
+test "cars are cut off at the edges of a narrow pane" {
+    let rng = weathrz.rng.Rng.from_seed(10)
+    let road = MudikCars.new()
+    let widths: [u16; 3] = [0, 3, 12]
+    for width in widths {
+        for _ in 0..400 {
+            advance_cars(mut road, true, width, mut rng)
+            for cell in placed_cars(road, 5, Size { width, height: 8 }) { assert cell.x < width && cell.y < 8 }
+        }
+    }
+}

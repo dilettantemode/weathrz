@@ -1,0 +1,115 @@
+/// The trees beside the house: which ones grow where, and how they move in the wind.
+namespace weathrz.scene
+
+pub const TALLEST_TREE_ROWS: u16 = 12
+
+/// The letters in a tree's mask; any other letter names a palette colour.
+const LEAVES: u32 = 'l'
+const WOOD: u32 = 'w'
+/// A gap in the crown that no sky shows through.
+const CANOPY: u32 = '#'
+const LEAVES_ON_CANOPY: u32 = 'L'
+
+const TROPICS_DEG: f64 = 23.5
+const COLD_DEG: f64 = 55.0
+const CALM_KMH: f32 = 8.0
+const BREEZE_KMH: f32 = 20.0
+const GALE_KMH: f32 = 35.0
+const FRAMES_PER_SECOND: f32 = 30.0
+const FRAMES_PER_MINUTE: u64 = 1800
+
+struct TreeArt {
+    tree: Tree
+    credit: str
+    art: str
+    mask: str
+    /// How many rows from the top move with the wind.
+    sway_rows: u64
+}
+
+const TREES: [TreeArt; 7] = [
+    TreeArt {
+        tree: Tree.Round, credit: "round shade tree, jgs", sway_rows: 7,
+        art: weathrz.assets.SCENE_TREES_ROUND, mask: weathrz.assets.SCENE_TREES_ROUND_MASK,
+    },
+    TreeArt {
+        tree: Tree.Fruit, credit: "fruit tree, ejm97", sway_rows: 6,
+        art: weathrz.assets.SCENE_TREES_FRUIT, mask: weathrz.assets.SCENE_TREES_FRUIT_MASK,
+    },
+    TreeArt {
+        tree: Tree.Fir, credit: "fir, R. Nykvist", sway_rows: 9,
+        art: weathrz.assets.SCENE_TREES_FIR, mask: weathrz.assets.SCENE_TREES_FIR_MASK,
+    },
+    TreeArt {
+        tree: Tree.SnowyFir, credit: "snowy fir, jgs", sway_rows: 9,
+        art: weathrz.assets.SCENE_TREES_SNOWY_FIR, mask: weathrz.assets.SCENE_TREES_SNOWY_FIR_MASK,
+    },
+    TreeArt {
+        tree: Tree.Bare, credit: "bare winter tree, jgs", sway_rows: 6,
+        art: weathrz.assets.SCENE_TREES_BARE, mask: weathrz.assets.SCENE_TREES_BARE_MASK,
+    },
+    TreeArt {
+        tree: Tree.Saguaro, credit: "saguaro, mga", sway_rows: 0,
+        art: weathrz.assets.SCENE_TREES_SAGUARO, mask: weathrz.assets.SCENE_TREES_SAGUARO_MASK,
+    },
+    TreeArt {
+        tree: Tree.TallSaguaro, credit: "saguaro, kra", sway_rows: 0,
+        art: weathrz.assets.SCENE_TREES_TALL_SAGUARO, mask: weathrz.assets.SCENE_TREES_TALL_SAGUARO_MASK,
+    },
+]
+
+pub fn climate_for(latitude: f64) -> Climate {
+    let distance = latitude.abs()
+    if distance < TROPICS_DEG {
+        .Tropical
+    } else if distance < COLD_DEG {
+        .Temperate
+    } else {
+        .Cold
+    }
+}
+
+/// Reads the `trees` setting; the failure is the warning to show.
+pub fn parse_trees(text: str) -> Result<TreesSetting, str> {
+    let name = text.trim()
+    match name {
+        "" | "auto" => .Ok(.Auto)
+        "tropical" => .Ok(.Fixed(.Tropical))
+        "temperate" => .Ok(.Fixed(.Temperate))
+        "cold" => .Ok(.Fixed(.Cold))
+        "dry" => .Ok(.Fixed(.Dry))
+        _ => .Err("trees = \"$name\" is not valid (use \"auto\", \"tropical\", \"temperate\", \"cold\" or \"dry\"); using \"auto\"")
+    }
+}
+
+/// The tree left of the house, and the one a wide pane shows on the right.
+pub fn trees_for(setting: TreesSetting, latitude: f64, freezing: bool) -> (Tree, Tree) {
+    let climate = match setting { .Auto => climate_for(latitude), .Fixed(fixed) => fixed }
+    match climate {
+        .Temperate if freezing => (.Bare, .Fruit)
+        .Tropical | .Temperate => (.Round, .Fruit)
+        .Cold => (.Fir, .SnowyFir)
+        .Dry => (.Saguaro, .TallSaguaro)
+    }
+}
+
+/// How many columns the top of a tree leans at this frame; negative is left.
+pub fn sway(wind_kmh: f32, frame: u64) -> i16 {
+    if wind_kmh < CALM_KMH { return 0 }
+    let (amplitude, period_seconds): (f32, f32) = if wind_kmh < BREEZE_KMH {
+        (1.0, 3.0)
+    } else if wind_kmh < GALE_KMH {
+        (1.0, 1.5)
+    } else {
+        (2.0, 1.0)
+    }
+    let seconds = (frame % FRAMES_PER_MINUTE).to_f32() / FRAMES_PER_SECOND
+    (amplitude * weathrz.libm.sin(std.f32.TAU * seconds / period_seconds)).round().to_i16()
+}
+
+/// How far one row of a leaning tree moves: less and less toward the trunk.
+priv fn row_lean(row: u64, sway_rows: u64, sway: i16) -> i16 {
+    if row >= sway_rows { return 0 }
+    let above = (sway_rows - row).to_f32() / sway_rows.to_f32()
+    (sway.to_f32() * above).round().to_i16()
+}

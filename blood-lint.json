@@ -1,0 +1,10 @@
+{
+  "allow": [
+    "silent_catch",
+    "unwired_export",
+    "assertless_test",
+    "conditional_assert",
+    "empty_catch_swallow",
+    "sleep_in_test"
+  ]
+}

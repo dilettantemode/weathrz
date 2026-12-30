@@ -1,0 +1,14 @@
+namespace weathrz.animation
+
+test "confetti falls between the status bar and the ground in many colours" {
+    let rng = weathrz.rng.Rng.from_seed(9)
+    let confetti = Confetti.new()
+    for _ in 0..400 {
+        step_confetti(mut confetti, 120, 25, mut rng)
+        assert confetti.bits.len() == 40
+        for bit in confetti.bits { assert bit.y >= SKY_TOP.to_f32() && bit.y < 25.0 }
+    }
+    let letters: Set<u32> = Set.new()
+    for bit in confetti.bits { let _ = letters.insert(bit.letter) }
+    assert letters.len() >= 5
+}

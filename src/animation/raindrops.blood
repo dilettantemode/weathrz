@@ -1,0 +1,279 @@
+/// Rain in two depths: far drops behind the clouds and the house, near ones in front.
+namespace weathrz.animation
+
+const MAX_SPLASHES: u64 = 100
+const SPLASH_FRAMES: u8 = 2
+const ROOF_SPLASH_CHANCE: f32 = 0.5
+/// How far past the sides a drop may drift.
+const RAIN_MARGIN: f32 = 10.0
+/// The wind at which a drop moves one column a frame.
+const RAIN_WIND_KMH: f32 = 40.0
+/// A drop that drifts faster than this shows as a slanted stroke.
+const SLANT: f32 = 0.5
+
+/// Sheets are the denser curtains that cross the pane in heavy rain.
+const SHEET_CHANCE: f32 = 0.004
+const SHEET_DROPS: u64 = 3
+const SHEET_FACTOR: f32 = 1.5
+
+const NEAR_DROP_SHARE: f32 = 1.0 / 3.0
+/// Drops spawn over two panes' width, so that the wind has some to blow in.
+const SPAWN_SPAN: f32 = 2.0
+const MOST_DROPS_PER_CELL: f32 = 0.12
+const CATCH_UP_FRAMES: u64 = 12
+
+/// How far drops fade into the sky behind them.
+const NEAR_FADE: f32 = 0.3
+const FAR_FADE: f32 = 0.55
+
+@derive(Copy, Eq, Show)
+pub enum Depth { Far, Near }
+
+@derive(Copy)
+struct Raindrop { x: f32, y: f32, speed_x: f32, speed_y: f32, land_y: f32, character: u32 }
+
+@derive(Copy, Eq, Show)
+enum Surface { Roof, Grass, Puddle }
+
+@derive(Copy)
+struct Splash { x: u16, y: u16, age: u8 = 0, surface: Surface }
+
+@derive(Copy)
+struct Sheet { x: f32, width: f32, life: u16 }
+
+/// What the drops fall on.
+@derive(Eq)
+struct Ground {
+    horizon: u16
+    door: Option<weathrz.scene.DoorAnchor> = Option<weathrz.scene.DoorAnchor>.None
+    roof_left: u16 = 0
+    /// The row of the roof in each column of the house.
+    roof: Vec<Option<u16>> = []
+}
+
+priv fn ground_under(horizon: u16, door: Option<weathrz.scene.DoorAnchor>) -> Ground {
+    let .Some(anchor) = door else { return Ground { horizon } }
+    let house_y = weathrz.util.less16(anchor.ground_y, weathrz.scene.HOUSE_HEIGHT)
+    let roof: Vec<Option<u16>> = weathrz.scene.house_roof_rows().map { row =>
+        match row { .Some(down) => .Some(house_y + down), .None => .None }
+    }
+    Ground { horizon, door, roof_left: weathrz.util.less16(anchor.x, weathrz.scene.DOOR_X_OFFSET), roof }
+}
+
+priv fn roof_at(ground: Ground, x: f32) -> Option<u16> {
+    let column = x.floor().to_i32() - ground.roof_left.to_i32()
+    if column >= 0 && column.to_u64() < ground.roof.len() { ground.roof[column.to_u64()] } else { .None }
+}
+
+pub struct Raindrops {
+    priv depth: Depth
+    priv drops: Vec<Raindrop>
+    priv splashes: Vec<Splash>
+    priv size: Size
+    priv intensity: weathrz.weather.RainIntensity
+    priv wind_x: f32
+    priv sheet: Option<Sheet>
+    priv ground: Ground
+    /// Measured rain in millimetres an hour; 0 when only the intensity is known.
+    priv rate_mm: f32
+}
+
+pub fn Raindrops.new(
+    depth: Depth, width: u16, height: u16, intensity: weathrz.weather.RainIntensity, mut rng: weathrz.rng.Rng,
+) -> Raindrops {
+    let breeze = rain_breeze(intensity)
+    Raindrops {
+        depth, drops: [], splashes: [], size: Size { width, height }, intensity,
+        wind_x: if rng.flip() { breeze } else { -breeze },
+        sheet: .None, ground: Ground { horizon: weathrz.util.less16(height, 1) }, rate_mm: 0.0,
+    }
+}
+
+/// The wind that comes with the rain until the real one is known.
+priv fn rain_breeze(intensity: weathrz.weather.RainIntensity) -> f32 {
+    match intensity { .Drizzle => 0.05, .Light => 0.1, .Heavy => 0.15, .Storm => 0.8 }
+}
+
+priv fn drops_per_cell(rate_mm: f32) -> f32 { (0.015 * weathrz.libm.pow(rate_mm, 0.8)).min(MOST_DROPS_PER_CELL) }
+
+priv fn most_drops(s: Raindrops) -> u64 {
+    let width = s.size.width.to_f32()
+    let sheet: f32 = if s.sheet is .Some(_) { SHEET_FACTOR } else { 1.0 }
+    if s.rate_mm > 0.0 {
+        let rows = weathrz.util.less16(s.ground.horizon, SKY_TOP).to_f32()
+        let share = if s.depth is .Near { NEAR_DROP_SHARE } else { 1.0 - NEAR_DROP_SHARE }
+        return (width * rows * drops_per_cell(s.rate_mm) * share * SPAWN_SPAN * sheet).to_u64()
+    }
+    let all = match s.intensity { .Drizzle => width / 4.0, .Light => width / 2.0, .Heavy => width, .Storm => width * 1.5 }
+    (all / 2.0 * sheet).to_u64()
+}
+
+priv fn rain_stroke(s: Raindrops, pick: u32) -> u32 {
+    match s.intensity {
+        .Drizzle => if pick % 2 == 0 { '.' } else { ',' }
+        .Light => match pick % 3 { 0 => '|', 1 => ':', _ => '.' }
+        .Heavy => if pick % 2 == 0 { '|' } else { ':' }
+        .Storm => if s.wind_x > 0.0 { '\\' } else { '/' }
+    }
+}
+
+priv fn fall_speed(intensity: weathrz.weather.RainIntensity, depth: Depth) -> f32 {
+    let (near, far): (f32, f32) = match intensity {
+        .Drizzle => (0.4, 0.2)
+        .Light => (0.7, 0.4)
+        .Heavy => (0.9, 0.6)
+        .Storm => (1.8, 1.2)
+    }
+    if depth is .Near { near } else { far }
+}
+
+/// Adds a drop over the whole pane, or over the sheet when there is one to fill.
+priv fn add_drop(mut s: Raindrops, over: Option<Sheet>, mut rng: weathrz.rng.Rng) {
+    let x = if over is .Some(sheet) {
+        sheet.x + rng.unit() * sheet.width
+    } else {
+        let width = s.size.width
+        (rng.next_u32() % std.num.max(width.to_u32() * 2, 1)).to_f32() - width.to_f32() * 0.5
+    }
+    let horizon = s.ground.horizon
+    let land_y = match s.depth {
+        .Near => horizon + rng.next_u16() % std.num.max(weathrz.util.less16(s.size.height, horizon), 1)
+        .Far => weathrz.util.less16(horizon, 1)
+    }
+    let speed_y = fall_speed(s.intensity, s.depth) + rng.unit() * 0.2
+    let speed_x = s.wind_x + (rng.unit() * 0.1 - 0.05)
+    let character = rain_stroke(s, rng.next_u32())
+    s.drops.push(Raindrop { x, y: deck_floor(s.size.height).to_f32(), speed_x, speed_y, land_y: land_y.to_f32(), character })
+}
+
+priv fn next_sheet(s: Raindrops, mut rng: weathrz.rng.Rng) -> Option<Sheet> {
+    if s.depth is .Far || !(s.intensity is .Heavy | .Storm) { return .None }
+    if s.sheet is .Some(sheet) {
+        if sheet.life <= 1 { return .None }
+        let x = sheet.x + (s.wind_x * 2.0 + std.f32.copysign(0.3, s.wind_x))
+        return .Some(Sheet { x, width: sheet.width, life: sheet.life - 1 })
+    }
+    if rng.unit() >= SHEET_CHANCE { return .None }
+    let x = rng.unit() * s.size.width.to_f32()
+    let width = 8.0 + rng.unit() * 8.0
+    .Some(Sheet { x, width, life: 90 + rng.next_u16() % 60 })
+}
+
+/// Lets every drop fall by a frame; those that land may leave a splash.
+priv fn fall(mut s: Raindrops, mut rng: weathrz.rng.Rng) {
+    let splash_chance: f32 = match s.intensity { .Drizzle => 0.1, .Light => 0.3, _ => 0.6 }
+    let right = s.size.width.to_f32() + RAIN_MARGIN
+    let kept: u64 = 0
+    for i in 0..s.drops.len() {
+        let drop = s.drops[i]
+        drop.y += drop.speed_y
+        drop.x += drop.speed_x
+        let (land_y, surface): (f32, Surface) = match s.depth {
+            .Near => (drop.land_y, .Puddle)
+            .Far => match roof_at(s.ground, drop.x) { .Some(roof) => (roof.to_f32(), .Roof), .None => (drop.land_y, .Grass) }
+        }
+        if drop.y >= land_y {
+            let chance = if surface is .Roof { ROOF_SPLASH_CHANCE } else { splash_chance }
+            if drop.x >= 0.0 && rng.unit() < chance {
+                s.splashes.push(Splash { x: drop.x.to_u16(), y: land_y.to_u16(), surface })
+            }
+        } else if drop.x >= -RAIN_MARGIN && drop.x <= right {
+            s.drops[kept] = drop
+            kept += 1
+        }
+    }
+    s.drops.truncate(kept)
+}
+
+priv fn age_splashes(mut s: Raindrops) {
+    s.splashes.drop_front(weathrz.util.less64(s.splashes.len(), MAX_SPLASHES))
+    for splash in mut s.splashes { splash.age += 1 }
+    s.splashes.retain { splash => splash.age < SPLASH_FRAMES }
+}
+
+priv fn splash_shape(splash: Splash) -> u32 {
+    match splash.surface {
+        .Puddle => if splash.age == 0 { '.' } else { 'o' }
+        .Roof => if splash.age == 0 { '\'' } else { '.' }
+        .Grass => if splash.age == 0 { ',' } else { '.' }
+    }
+}
+
+/// Which of the near drops' colours goes with the intensity.
+priv fn rain_shade(intensity: weathrz.weather.RainIntensity) -> u64 {
+    match intensity { .Drizzle => 0, .Light => 1, .Heavy => 2, .Storm => 3 }
+}
+
+priv fn faded(r: weathrz.render.Renderer, y: u16, color: weathrz.render.Color, fade: f32) -> weathrz.render.Color {
+    let .Some(sky) = r.sky_row(y) else { return color }
+    match (weathrz.render.rgb(color), weathrz.render.rgb(sky)) {
+        (.Some(drop), .Some(behind)) => weathrz.render.mix(drop, behind, fade)
+        _ => color
+    }
+}
+
+pub impl System for Raindrops {
+    fn id(s: Self) -> str { if s.depth is .Near { "rain" } else { "rain_far" } }
+
+    fn layer(s: Self) -> RenderLayer { if s.depth is .Near { .Foreground } else { .Background } }
+
+    fn drawn_before(s: Self) -> Option<str> { if s.depth is .Far { .Some("clouds") } else { .None } }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool { ctx.conditions.is_raining || ctx.conditions.is_thunderstorm }
+
+    fn on_resize(mut s: Self, size: Size) {
+        let right = size.width.to_f32() + RAIN_MARGIN
+        let bottom = size.height.to_f32()
+        s.drops.retain { d => d.x >= -RAIN_MARGIN && d.x <= right && d.y >= 0.0 && d.y < bottom }
+        s.splashes.retain { splash => splash.x < size.width && splash.y < size.height }
+    }
+
+    fn on_wind(mut s: Self, wind: Wind) { s.wind_x = wind.speed_kmh / RAIN_WIND_KMH * rightward(wind.direction_deg) }
+
+    fn on_rain_intensity(mut s: Self, intensity: weathrz.weather.RainIntensity) {
+        s.intensity = intensity
+        s.wind_x = if s.wind_x >= 0.0 { rain_breeze(intensity) } else { -rain_breeze(intensity) }
+    }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {
+        if s.ground.horizon != ctx.horizon_y || s.ground.door != ctx.door { s.ground = ground_under(ctx.horizon_y, ctx.door) }
+        s.rate_mm = match ctx.state.current_weather { .Some(weather) => weather.precipitation.to_f32(), .None => 0.0 }
+        s.size = ctx.size
+        s.sheet = next_sheet(s, mut rng)
+
+        let missing = weathrz.util.less64(most_drops(s), s.drops.len())
+        if missing > 0 {
+            let steady: u64 = if s.intensity is .Drizzle | .Light { 1 } else { 3 }
+            for _ in 0..std.num.max(steady, missing / CATCH_UP_FRAMES) { add_drop(mut s, .None, mut rng) }
+        }
+        if s.sheet is .Some(_) {
+            let sheet = s.sheet
+            for _ in 0..SHEET_DROPS { add_drop(mut s, sheet, mut rng) }
+        }
+        fall(mut s, mut rng)
+        age_splashes(mut s)
+    }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        let far = ctx.colors.rain_far
+        let (color, fade) = match s.depth {
+            .Near => (ctx.colors.rain_near[rain_shade(s.intensity)], NEAR_FADE)
+            .Far => (far, FAR_FADE)
+        }
+        let slants = s.intensity is .Heavy | .Storm
+        for drop in s.drops {
+            let .Some((x, y)) = cell_under(drop.x, drop.y) else { continue }
+            let ch: u32 = if slants && drop.speed_x > SLANT {
+                '\\'
+            } else if slants && drop.speed_x < -SLANT {
+                '/'
+            } else {
+                drop.character
+            }
+            r.render_char_in_front(x, y, weathrz.glyphs.swap(ctx.state.glyphs, .Rain, ch), faded(r, y, color, fade))
+        }
+        for splash in s.splashes {
+            r.render_char(splash.x, splash.y, splash_shape(splash), if splash.surface is .Puddle { ctx.colors.rain_splash } else { far })
+        }
+    }
+}

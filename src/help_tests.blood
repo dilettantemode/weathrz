@@ -1,0 +1,31 @@
+namespace weathrz.help
+
+priv fn facts() -> Vec<str> {
+    rows([("Location", "Jakarta (-6.2088, 106.8456)"), ("Config", "~/.config/weathrz/config.toml")])
+}
+
+test "keys come first, then the facts lined up" {
+    let card = facts()
+    assert card[0] == "q, Ctrl-C  quit"
+    assert card[4] == ""
+    assert card[5] == "Location   Jakarta (-6.2088, 106.8456)"
+}
+
+test "the box is square and clips long rows" {
+    let boxed = framed("weathrz", facts(), 120, 30)
+    for line in boxed { assert weathrz.util.width(line) == weathrz.util.width(boxed[0]) }
+    assert boxed[0].starts_with("+- weathrz -")
+    let narrow = framed("weathrz", facts(), 30, 30)
+    let clipped = false
+    for line in narrow {
+        assert weathrz.util.width(line) <= 28
+        if line.contains("~") { clipped = true }
+    }
+    assert clipped
+}
+
+test "a short pane shows what fits and a tiny one nothing" {
+    assert framed("weathrz", facts(), 120, 6).len() == 4
+    assert framed("weathrz", facts(), 120, 4).is_empty()
+    assert framed("weathrz", facts(), 8, 30).is_empty()
+}

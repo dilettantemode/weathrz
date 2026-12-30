@@ -1,0 +1,25 @@
+namespace weathrz.toml_text
+
+priv fn shown(source: str) -> str fails { toml.Error } {
+    value(toml.parse("v = $source")?.get("v") ?? .Bool(false))
+}
+
+test "a value is shown the way it would be written" {
+    assert shown("\"plain\"")? == "\"plain\""
+    assert shown("7")? == "7" && shown("30.0")? == "30.0" && shown("true")? == "true"
+    assert shown("[\"a\", 2]")? == "[\"a\", 2]"
+    assert shown("{ b = 1, a = \"x\", \"c d\" = {} }")? == "{ a = \"x\", b = 1, \"c d\" = {} }"
+}
+
+test "text picks the quotes that need the fewest escapes" {
+    assert shown("'say \"hi\"'")? == "'say \"hi\"'"
+    assert shown("\"it's \\\"so\\\"\"")? == "\"\"\"it's \"so\"\"\"\""
+    assert shown("\"one\\ntwo\"")? == "\"\"\"\none\ntwo\"\"\""
+    assert shown("\"bell\\u0007\"")? == "\"bell\\u0007\""
+    assert shown("\"C:\\\\it's\"")? == "'''C:\\it's'''"
+}
+
+test "a byte-order mark at the start of a file is no part of it" {
+    assert unmarked("\u{feff}fps = 5") == "fps = 5"
+    assert unmarked("fps = 5") == "fps = 5"
+}

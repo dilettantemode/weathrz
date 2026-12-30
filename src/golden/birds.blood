@@ -1,0 +1,8 @@
+/// Compares the birds with their recordings.
+namespace weathrz.golden.birds
+
+pub fn main() {
+    provide { std.sys.Host } {
+        let _ = weathrz.golden.check("birds") { _, _ => weathrz.animation.Birds.new() }
+    }
+}

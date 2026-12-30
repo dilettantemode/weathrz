@@ -1,0 +1,71 @@
+namespace weathrz.animation
+
+priv fn ground_with(pieces: GroundPieces, door: weathrz.scene.DoorAnchor, frame: u64) -> Vec<Placed> {
+    placed_ground(pieces, HolidayGround.new().candle, door, HOLIDAY_PANE, frame)
+}
+
+test "the candle's mask copies it" { assert_holiday_mask_fits(CANDLE, CANDLE_MASK) }
+
+test "each day sets out its own pieces" {
+    let nothing = GroundPieces {}
+    let candles = GroundPieces { candles: true }
+    let eggs = GroundPieces { eggs: true }
+    let torches = GroundPieces { torches: true }
+    assert ground_pieces(holidays_on("ID", 2027, 5, 20, 21), false, false) == candles
+    assert ground_pieces(holidays_on("ID", 2027, 3, 28, 10), true, false) == eggs
+    assert ground_pieces(holidays_on("ID", 2027, 3, 9, 21), false, false) == torches
+    assert ground_pieces(holidays_on("ID", 2027, 6, 5, 21), false, false) == torches
+    assert ground_pieces(holidays_on("ID", 2027, 3, 9, 21), true, false) == nothing
+    assert ground_pieces(holidays_on("ID", 2027, 3, 9, 21), false, true) == nothing
+    assert ground_pieces(holidays_on("ID", 2027, 3, 10, 21), false, false) == nothing
+    assert ground_pieces(holidays_on("ID", 2026, 10, 20, 21), false, false) == nothing
+}
+
+test "candles flank the door and their flames flicker" {
+    let pieces = GroundPieces { candles: true }
+    let first = ground_with(pieces, HOLIDAY_DOOR, 0)
+    let flames = first.filter { cell => cell.letter == 'y' }
+    assert flames.len() == 2
+    assert flames[0].x < 39 && flames[1].x > 39 + 4
+    for cell in first { assert cell.y >= 23 && cell.y <= 26 }
+    let changed = false
+    for frame in 0..60 {
+        let cells = ground_with(pieces, HOLIDAY_DOOR, frame)
+        let rims = ""
+        for i in 0..cells.len() {
+            if cells[i].ch != first[i].ch { changed = true }
+            if cells[i].y == 24 { rims.push_scalar(cells[i].ch) }
+        }
+        assert rims == "(_)(_)"
+    }
+    assert changed
+}
+
+test "eggs lie in the grass in three colours" {
+    let eggs = ground_with(GroundPieces { eggs: true }, HOLIDAY_DOOR, 0)
+    assert eggs.len() == 6
+    for cell in eggs { assert cell.y == 25 }
+    let letters = eggs.map { cell => cell.letter }
+    letters.dedup()
+    assert letters == ['m', 'c', 'y']
+}
+
+test "torches line the ground but leave the path clear" {
+    let pieces = GroundPieces { torches: true }
+    for door_x in 30u16..46 {
+        let door = weathrz.scene.DoorAnchor { x: door_x, ..HOLIDAY_DOOR }
+        let sticks = ground_with(pieces, door, 0).filter { cell => cell.ch == '|' }
+        assert sticks.len() >= 12
+        for stick in sticks { assert stick.x < door_x - 1 || stick.x > door_x + 4 }
+    }
+    for cell in ground_with(pieces, HOLIDAY_DOOR, 0) {
+        assert cell.ch == '|' || (cell.y == 24 && std.slice.any(TORCH_FLAMES) { ch => ch == cell.ch })
+    }
+}
+
+test "small panes clip every piece on the ground" {
+    let all = GroundPieces { candles: true, eggs: true, torches: true }
+    let tiny = weathrz.scene.DoorAnchor { x: 3, width: 4, ground_y: 4 }
+    let pane = Size { width: 12, height: 5 }
+    for cell in placed_ground(all, HolidayGround.new().candle, tiny, pane, 9) { assert cell.x < 12 && cell.y < 5 }
+}

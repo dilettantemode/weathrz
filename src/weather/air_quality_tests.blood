@@ -1,0 +1,62 @@
+namespace weathrz.weather
+
+const FETCHED: weathrz.time.Utc = weathrz.time.Utc { ms: 1_000_000_000 }
+
+test "air quality bands follow the US scale" {
+    let edges: [(u16, AqiBand); 12] = [
+        (0, .Good), (50, .Good), (51, .Moderate), (100, .Moderate), (101, .Sensitive), (150, .Sensitive),
+        (151, .Unhealthy), (200, .Unhealthy), (201, .VeryUnhealthy), (300, .VeryUnhealthy),
+        (301, .Hazardous), (500, .Hazardous),
+    ]
+    for edge in edges { assert AqiBand.from_aqi(edge.0) == edge.1 }
+    assert AqiBand.Sensitive.label() == "sensitive groups"
+    assert AqiBand.VeryUnhealthy.label() == "very unhealthy"
+    assert AqiBand.Good.tier() == 0
+    assert AqiBand.Hazardous.tier() == 5
+}
+
+test "an air quality reply is read" {
+    let body = "{\"latitude\":-6.2,\"longitude\":106.8,\"current_units\":{\"time\":\"iso8601\",\"us_aqi\":\"USAQI\"},\"current\":{\"time\":\"2026-10-14T16:00\",\"interval\":3600,\"us_aqi\":212}}"
+    assert read_air_quality(body, FETCHED)? == AirQuality { us_aqi: 212, fetched_at: .Some(FETCHED) }
+}
+
+test "odd air quality replies are refused or capped" {
+    let bad = [
+        "{\"current\":{\"time\":\"t\"}}",
+        "{\"current\":{\"time\":\"t\",\"us_aqi\":null}}",
+        "{\"current\":{\"time\":\"t\",\"us_aqi\":-3}}",
+        "{\"error\":true,\"reason\":\"rate limited\"}",
+        "not json",
+    ]
+    for body in bad { assert try { read_air_quality(body, FETCHED)? } == .Err(.NoData) }
+    assert read_air_quality("{\"current\":{\"us_aqi\":612}}", FETCHED)?.us_aqi == 500
+    assert read_air_quality("{\"current\":{\"us_aqi\":41.6}}", FETCHED)?.us_aqi == 42
+}
+
+test "air readings go stale after three hours but previews never" {
+    let reading = AirQuality { us_aqi: 80, fetched_at: .Some(FETCHED) }
+    assert !reading.is_stale(FETCHED.plus(2 * weathrz.time.HOUR + 59 * weathrz.time.MINUTE))
+    assert reading.is_stale(FETCHED.plus(3 * weathrz.time.HOUR + weathrz.time.MINUTE))
+    assert !AirQuality { us_aqi: 80 }.is_stale(FETCHED.plus(999_999 * weathrz.time.SECOND))
+}
+
+test "the air quality request asks for the US index at the place" {
+    assert air_quality_url(WeatherLocation { latitude: -6.2088, longitude: 106.8456 })
+        == "https://air-quality-api.open-meteo.com/v1/air-quality?latitude=-6.2088&longitude=106.8456&current=us_aqi&timezone=auto"
+}
+
+test "a failed air quality request says which status it got" {
+    let place = WeatherLocation { latitude: 51.48, longitude: 0.0 }
+    provide { std.sys.Clock.Fixed, weathrz.http.Http.Canned([("/air-quality", 429, "{}")]) } {
+        assert try { fetch_air_quality(place)? }
+            == .Err(.Network(.Http { url: air_quality_url(place), status: 429 }))
+    }
+}
+
+@tag("live")
+@skip("needs the network")
+test "the air quality service answers in the shape this reads" {
+    provide { std.sys.Host, weathrz.http.Http.Curl } {
+        assert fetch_air_quality(WeatherLocation { latitude: 51.48, longitude: 0.0 })?.us_aqi <= 500
+    }
+}

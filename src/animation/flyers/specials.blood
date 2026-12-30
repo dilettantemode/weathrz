@@ -1,0 +1,35 @@
+/// Counts flights down to the next one that is a character instead of an aircraft.
+namespace weathrz.animation
+
+pub const DEFAULT_SPECIALS: u32 = 12
+
+pub struct Specials {
+    /// About one flight in this many is a character; 0 means none is.
+    priv every: u32
+    /// Flights to go, once the first draw is made; 1 is the character's turn.
+    priv left: Option<u32>
+}
+
+pub fn Specials.new(every: u32) -> Specials { Specials { every, left: .None } }
+
+/// A quarter fewer flights to a quarter more.
+priv fn draw_countdown(every: u32, mut rng: weathrz.rng.Rng) -> u32 {
+    let low = std.f32.max((every.to_f32() * 0.75).round(), 1.0).to_u32()
+    let high = std.f32.max((every.to_f32() * 1.25).round(), 1.0).to_u32()
+    rng.pick_u32(low, high)
+}
+
+pub fn Specials.due(mut s: Specials, mut rng: weathrz.rng.Rng) -> bool {
+    if s.every == 0 { return false }
+    let left = s.left ?? draw_countdown(s.every, mut rng)
+    s.left = .Some(left)
+    left == 1
+}
+
+pub fn Specials.aircraft_flew(mut s: Specials) {
+    if s.left is .Some(left) && left > 1 { s.left = .Some(left - 1) }
+}
+
+pub fn Specials.character_flew(mut s: Specials, mut rng: weathrz.rng.Rng) {
+    s.left = .Some(draw_countdown(s.every, mut rng))
+}

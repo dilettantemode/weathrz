@@ -1,0 +1,172 @@
+/// Bursts and sparkles in the sky on the nights that have them.
+/// The bursts are drawn after jgs's Sparks and fireworks cluster.
+namespace weathrz.animation
+
+pub const FIREWORKS_ID: str = "fireworks"
+const BURST_SHAPES: [str; 4] = [
+    " .''.\n:_\\/_:\n: /\\ :\n '..'",
+    " *''*\n*_\\/_*\n* /\\ *\n *..*",
+    ".'.:.'.\n-=:o:=-\n'.':'.'",
+    "    .\n  \\   /\n-=  o  =-\n  /   \\\n    '",
+]
+const TALLEST_BURST: i32 = 5
+const SPARK_LETTERS: [u32; 7] = ['r', 'o', 'y', 'g', 'c', 'b', 'm']
+const SPARKLES: [u32; 3] = ['*', '+', '.']
+const RISE_FRAMES: u32 = 20
+const BURST_FRAMES: u32 = 30
+const FADE_FRAMES: u32 = 20
+const SPARKLE_FRAMES: u32 = 10
+const SPARKLE_CHANCE: f64 = 0.15
+const SHOW_GAP_FRAMES: (u32, u32) = (15, 60)
+const FADING_GAP_FRAMES: (u32, u32) = (90, 240)
+
+@derive(Copy, Eq, Show)
+enum FireworkShow { Off, Sparkles, Bursts, Fading }
+
+/// A character on the pane or just off it.
+@derive(Copy, Eq, Show)
+struct Spark { x: i32, y: i32, ch: u32, letter: u32 }
+
+@derive(Copy)
+struct Burst {
+    x: i32
+    top: i32
+    floor: i32
+    shape: u64
+    letter: u32
+    age: u32 = 0
+}
+
+@derive(Copy)
+struct Twinkle { spark: Spark, age: u32 = 0 }
+
+struct BurstArt { cells: Vec<ArtCell>, half_width: i32 }
+
+pub struct Fireworks {
+    priv bursts: Vec<Burst>
+    priv twinkles: Vec<Twinkle>
+    priv frames_until_burst: u32
+    priv shapes: Vec<BurstArt>
+}
+
+pub fn Fireworks.new() -> Fireworks {
+    let shapes: Vec<BurstArt> = []
+    for shape in BURST_SHAPES {
+        let rows = shape.lines()
+        shapes.push(BurstArt { cells: art_cells(rows, []), half_width: (rows_width(rows) / 2).to_i32() })
+    }
+    Fireworks { bursts: [], twinkles: [], frames_until_burst: 0, shapes: move shapes }
+}
+
+/// What the holidays of this hour put in the sky, on a clear night.
+priv fn show_for(events: weathrz.events.ActiveEvents) -> FireworkShow {
+    let hour = events.now.hour()
+    if events.has(.NewYear) {
+        return match events.now.month() {
+            12 => if hour == 23 { .Bursts } else if hour >= 20 { .Sparkles } else { .Off }
+            1 => if hour == 0 { .Bursts } else if hour == 1 { .Fading } else { .Off }
+            _ => .Off
+        }
+    }
+    if events.since_lunar_new_year_eve() is .Some(since) {
+        let hours = since / weathrz.time.HOUR
+        if hours >= 2 && hours <= 4 { return .Sparkles }
+        if hours == 5 || hours == 6 { return .Fading }
+    }
+    if events.has(.Diwali) && hour >= 19 { return .Bursts }
+    if hour >= 20 && events.since_start_of(.Fireworks) is .Some(since) {
+        if since / weathrz.time.HOUR >= 0 && since / weathrz.time.HOUR < 30 { return .Bursts }
+    }
+    if events.since_start_of(.Takbiran) is .Some(since) {
+        if since / weathrz.time.HOUR >= 1 && since / weathrz.time.HOUR <= 5 { return .Sparkles }
+    }
+    .Off
+}
+
+priv fn show_now(ctx: FrameContext) -> FireworkShow {
+    if ctx.conditions.sun.is_day || !is_flying_weather(ctx.conditions) { .Off } else { show_for(ctx.events) }
+}
+
+priv fn draw_letter(mut rng: weathrz.rng.Rng) -> u32 { SPARK_LETTERS[rng.pick(0, SPARK_LETTERS.len() - 1)] }
+
+priv fn new_twinkle(width: i32, band: SkyBand, mut rng: weathrz.rng.Rng) -> Twinkle {
+    let x = rng.pick_i32(2, width - 3)
+    let y = rng.pick_i32(band.top.to_i32(), band.bottom.to_i32() - 1)
+    let ch = SPARKLES[rng.pick(0, SPARKLES.len() - 1)]
+    Twinkle { spark: Spark { x, y, ch, letter: draw_letter(mut rng) } }
+}
+
+/// `room` is how many rows the top of the burst may be in.
+priv fn new_burst(width: i32, band: SkyBand, room: i32, mut rng: weathrz.rng.Rng) -> Burst {
+    let reach = std.num.clamp(band.height().to_i32() * 2 / 3, 1, room)
+    let x = rng.pick_i32(6, width - 7)
+    let top = band.top.to_i32() + rng.pick_i32(0, reach - 1)
+    let shape = rng.pick(0, BURST_SHAPES.len() - 1)
+    Burst { x, top, floor: band.bottom.to_i32() - 1, shape, letter: draw_letter(mut rng) }
+}
+
+priv fn advance_show(mut f: Fireworks, show: FireworkShow, width: u16, band: SkyBand, mut rng: weathrz.rng.Rng) {
+    for burst in mut f.bursts { burst.age += 1 }
+    f.bursts.retain { burst => burst.age < RISE_FRAMES + BURST_FRAMES + FADE_FRAMES }
+    for twinkle in mut f.twinkles { twinkle.age += 1 }
+    f.twinkles.retain { twinkle => twinkle.age < SPARKLE_FRAMES }
+    if show == .Off || band.height() < 4 || width <= 12 { return }
+    if show == .Sparkles {
+        if rng.chance(SPARKLE_CHANCE) { f.twinkles.push(new_twinkle(width.to_i32(), band, mut rng)) }
+        return
+    }
+    if f.frames_until_burst > 0 {
+        f.frames_until_burst -= 1
+        return
+    }
+    let (low, high) = if show == .Bursts { SHOW_GAP_FRAMES } else { FADING_GAP_FRAMES }
+    f.frames_until_burst = rng.pick_u32(low, high)
+    let room = band.height().to_i32() - TALLEST_BURST
+    if room >= 1 { f.bursts.push(new_burst(width.to_i32(), band, room, mut rng)) }
+}
+
+/// Everything alight inside the pane.
+priv fn sparks(f: Fireworks, size: Size) -> Vec<Spark> {
+    let out: Vec<Spark> = []
+    for twinkle in f.twinkles { out.push(twinkle.spark) }
+    for burst in f.bursts {
+        if burst.age < RISE_FRAMES {
+            let climbed = (burst.floor - burst.top) * burst.age.to_i32() / RISE_FRAMES.to_i32()
+            out.push(Spark { x: burst.x, y: burst.floor - climbed, ch: '\'', letter: burst.letter })
+            continue
+        }
+        let fading = burst.age >= RISE_FRAMES + BURST_FRAMES
+        let left = burst.x - f.shapes[burst.shape].half_width
+        for cell in f.shapes[burst.shape].cells {
+            out.push(Spark {
+                x: left + cell.dx.to_i32(), y: burst.top + cell.dy.to_i32(),
+                ch: if fading { '.' } else { cell.ch }, letter: burst.letter,
+            })
+        }
+    }
+    let (width, height) = (size.width.to_i32(), size.height.to_i32())
+    out.retain { spark => spark.x >= 0 && spark.x < width && spark.y >= 0 && spark.y < height }
+    out
+}
+
+pub impl System for Fireworks {
+    fn id(s: Self) -> str { FIREWORKS_ID }
+
+    fn layer(s: Self) -> RenderLayer { .Background }
+
+    /// Bursts already in the air finish even when the show is over.
+    fn is_active(s: Self, ctx: FrameContext) -> bool {
+        !s.bursts.is_empty() || !s.twinkles.is_empty() || show_now(ctx) != .Off
+    }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {
+        advance_show(mut s, show_now(ctx), ctx.size.width, SkyBand.below_hud(ctx.skyline_y), mut rng)
+    }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        for spark in sparks(s, ctx.size) {
+            let color = mask_color(spark.letter, ctx.colors.palette) ?? ctx.colors.palette[0]
+            r.render_char(spark.x.to_u16(), spark.y.to_u16(), spark.ch, color)
+        }
+    }
+}

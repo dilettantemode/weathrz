@@ -1,0 +1,52 @@
+namespace weathrz.updates
+
+test "retries back off from fifteen seconds to the refresh" {
+    let waits: Vec<u64> = []
+    for failures: u32 in 0..8 { waits.push(next_wait(failures)) }
+    assert waits == [300, 15, 30, 60, 120, 240, 300, 300]
+}
+
+priv fn here(turn: u64) -> Ask {
+    Ask { turn, location: weathrz.weather.WeatherLocation { latitude: 1.0, longitude: 2.0 }, fresh: true }
+}
+
+const AIR: Reading = Reading.Air { quality: weathrz.weather.AirQuality { us_aqi: 42 } }
+
+/// Turn 1 hangs, turn 2 fails while it is fresh, and retries come at once.
+layer Moody: Feed needs { std.tasks.Tasks } {
+    fn fetch(kind: Kind, ask: Ask) -> Reading {
+        if ask.turn == 1 { std.tasks.sleep(std.time.seconds(60)) ?? () }
+        if ask.turn == 2 && ask.fresh { .AirFailed } else { AIR }
+    }
+    fn wait(kind: Kind, failures: u32) -> u64 { if failures == 0 { 60 } else { 0 } }
+}
+
+/// Runs a worker on `turns`, asked 30 ms apart, and reports the first `count` answers.
+priv fn answers_to(turns: [u64], count: u64) -> Vec<(u64, bool)> needs { std.tasks.Tasks, Feed } {
+    let asks = std.sync.Channel.new<Ask>(4)
+    let answers = std.sync.Channel.new<Answer>(4)
+    let seen: Vec<(u64, bool)> = []
+    scope {
+        let worker = fork { keep_fresh(.Air, asks, answers) }
+        for turn in turns {
+            let _ = asks.try_send(here(turn))
+            std.tasks.sleep(std.time.millis(30)) ?? ()
+        }
+        for _ in 0..count {
+            if answers.recv_timeout(5_000_000_000) is .Ok(answer) { seen.push((answer.turn, answer.reading.is_failure())) }
+        }
+        std.sync.Channel.close(asks)
+        let _ = std.tasks.Task.join(move worker)
+    }
+    std.sync.Channel.release(move asks)
+    std.sync.Channel.release(move answers)
+    seen
+}
+
+test "a new request replaces one that hangs" {
+    provide { std.tasks.PoolTasks, Moody } { assert answers_to([1, 3], 1) == [(3, false)] }
+}
+
+test "a failure is tried again without asking and without skipping the cache" {
+    provide { std.tasks.PoolTasks, Moody } { assert answers_to([2], 2) == [(2, true), (2, false)] }
+}

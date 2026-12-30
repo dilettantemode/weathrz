@@ -1,0 +1,60 @@
+namespace weathrz.theme
+
+const DIM_SHARE: f64 = 0.55
+
+const ANSI_NAMES: [(str, weathrz.render.Color); 16] = [
+    ("black", weathrz.render.Color.Black),
+    ("dark_red", weathrz.render.Color.DarkRed),
+    ("dark_green", weathrz.render.Color.DarkGreen),
+    ("dark_yellow", weathrz.render.Color.DarkYellow),
+    ("dark_blue", weathrz.render.Color.DarkBlue),
+    ("dark_magenta", weathrz.render.Color.DarkMagenta),
+    ("dark_cyan", weathrz.render.Color.DarkCyan),
+    ("grey", weathrz.render.Color.Grey),
+    ("dark_grey", weathrz.render.Color.DarkGrey),
+    ("red", weathrz.render.Color.Red),
+    ("green", weathrz.render.Color.Green),
+    ("yellow", weathrz.render.Color.Yellow),
+    ("blue", weathrz.render.Color.Blue),
+    ("magenta", weathrz.render.Color.Magenta),
+    ("cyan", weathrz.render.Color.Cyan),
+    ("white", weathrz.render.Color.White),
+]
+
+priv fn dim_channel(channel: u8) -> u8 { (channel.to_f64() * DIM_SHARE).round().to_u8() }
+
+/// The colour as it looks at night.
+pub fn dim(color: weathrz.render.Color) -> weathrz.render.Color {
+    match color {
+        .Rgb { r, g, b } => .Rgb { r: dim_channel(r), g: dim_channel(g), b: dim_channel(b) }
+        .Red => .DarkRed
+        .Green => .DarkGreen
+        .Yellow => .DarkYellow
+        .Blue => .DarkBlue
+        .Magenta => .DarkMagenta
+        .Cyan => .DarkCyan
+        .White => .Grey
+        .Grey => .DarkGrey
+        _ => color
+    }
+}
+
+/// Reads six hex digits.
+priv fn parse_hex(digits: str) -> Option<weathrz.render.Color> {
+    if digits.len() != 6 { return .None }
+    let shades: [u8; 3] = [0; 3]
+    for i in 0..6u64 { shades[i / 2] = shades[i / 2] * 16 + std.enc.hex_nibble(digits.byte(i))? }
+    .Some(.Rgb { r: shades[0], g: shades[1], b: shades[2] })
+}
+
+/// Reads `#7aa2f7`, `ansi:dark_red` or `default`.
+pub fn parse_concrete(raw: str) -> Option<weathrz.render.Color> {
+    let value = raw.trim()
+    if value == "default" { return .Some(.Reset) }
+    if value.starts_with("#") { return parse_hex(value[1..]) }
+    if !value.starts_with("ansi:") { return .None }
+    for entry in ANSI_NAMES {
+        if value[5..] == entry.0 { return .Some(entry.1) }
+    }
+    .None
+}

@@ -1,0 +1,58 @@
+namespace weathrz.weather
+
+const NAVAL_BODY: str = "{\"apiversion\":\"4.0.1\",\"properties\":{\"data\":{\"curphase\":\"Waning Gibbous\",\"sundata\":[{\"phen\":\"Begin Civil Twilight\",\"time\":\"07:26  ST\"},{\"phen\":\"Rise\",\"time\":\"08:06  ST\"},{\"phen\":\"Upper Transit\",\"time\":\"12:03  ST\"},{\"phen\":\"Set\",\"time\":\"16:00  DT\"},{\"phen\":\"End Civil Twilight\",\"time\":\"16:40\"}]}}}"
+
+priv fn naval_at(body: str, hour: u32, minute: u32) -> (CelestialEvents, f64)
+    fails { std.json.Bad, weathrz.error.DataError }
+{
+    read_sun_and_moon(std.json.decode<std.json.Value>(body)?, weathrz.time.Civil.of(2026, 12, 30, hour, minute))?
+}
+
+test "the request names the day, the place and the time zone" {
+    let now = weathrz.time.Civil.of(2026, 1, 5, 9, 0)
+    assert naval_url(WeatherLocation { latitude: 52.52, longitude: 13.41 }, now, 5 * 3600 + 1800)
+        == "https://aa.usno.navy.mil/api/rstt/oneday?date=2026-01-05&coords=52.52,13.41&tz=5&dst=true"
+}
+
+test "sun times and the moon's phase are read" {
+    let (sun, phase) = naval_at(NAVAL_BODY, 12, 0)?
+    assert phase == 0.65
+    assert sun == CelestialEvents {
+        is_day: true,
+        begin_twilight: .Some(weathrz.time.Tod.of(8, 6)),
+        rise: .Some(weathrz.time.Tod.of(8, 6)),
+        upper_transit: .Some(weathrz.time.Tod.of(12, 3)),
+        set: .Some(weathrz.time.Tod.of(16, 0)),
+        end_twilight: .Some(weathrz.time.Tod.of(16, 0)),
+    }
+    assert !naval_at(NAVAL_BODY, 8, 6)?.0.is_day
+    assert naval_at(NAVAL_BODY, 8, 7)?.0.is_day
+    assert !naval_at(NAVAL_BODY, 16, 0)?.0.is_day
+}
+
+test "a sky reply without the moon or the sun is refused" {
+    let noon = weathrz.time.Civil.of(2026, 12, 30, 12, 0)
+    let cases: [(str, weathrz.error.DataError); 5] = [
+        ("{\"error\":\"bad date\"}", .Bad("No moon phases")),
+        (NAVAL_BODY.replace("curphase", "phase"), .Bad("No moon phases")),
+        (NAVAL_BODY.replace("\"Rise\"", "\"Set\""), .Bad("No CelestialPhenomena::Rise")),
+        (NAVAL_BODY.replace("\"Set\"", "\"Rise\""), .Bad("No CelestialPhenomena::Set")),
+        (NAVAL_BODY.replace("08:06", "8h06"), .Unreadable("input contains invalid characters")),
+    ]
+    for entry in cases {
+        let reply = std.json.decode<std.json.Value>(entry.0)?
+        assert try { read_sun_and_moon(reply, noon)?.1 } == .Err(entry.1.clone())
+    }
+    let polar = std.json.decode<std.json.Value>(NAVAL_BODY.replace("Upper Transit", "Object continuously above the Horizon"))?
+    assert try { read_sun_and_moon(polar, noon)?.1 } is .Err(.Unreadable(_))
+}
+
+@tag("live")
+@skip("needs the network")
+test "the Naval Observatory answers in the shape this reads" {
+    provide { std.sys.Host, weathrz.http.Http.Curl } {
+        let (sun, phase) = fetch_sun_and_moon(WeatherLocation { latitude: 51.48, longitude: 0.0 })?
+        assert sun.rise is .Some(_) && sun.set is .Some(_) && sun.upper_transit is .Some(_)
+        assert phase >= 0.0 && phase < 1.0
+    }
+}

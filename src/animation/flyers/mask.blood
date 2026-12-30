@@ -1,0 +1,13 @@
+/// Masks: a second drawing whose letters say which palette colour each character takes.
+namespace weathrz.animation
+
+/// One letter for each palette colour, in the order of `weathrz.theme.SLOT_NAMES`.
+pub const MASK_LETTERS: [u32; 15] = ['f', 'u', 's', 'r', 'o', 'y', 'g', 'G', 'c', 'b', 'B', 'm', 'n', 'N', 't']
+
+/// The palette colour a mask letter stands for.
+pub fn mask_color(letter: u32, palette: [weathrz.render.Color; 15]) -> Option<weathrz.render.Color> {
+    for slot in 0..MASK_LETTERS.len() {
+        if MASK_LETTERS[slot] == letter { return .Some(palette[slot]) }
+    }
+    .None
+}

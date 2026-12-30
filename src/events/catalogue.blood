@@ -1,0 +1,172 @@
+/// The yearly holidays and Indonesia's own; `world_days` has the other countries'.
+namespace weathrz.events
+
+/// Where Indonesia's dates come from.
+const INDONESIA_SOURCES: str = "SKB 3 Menteri 2026 (No. 1497/2/5 of 2025) and 2027 (No. 1205/3/2 of 2026), Kemenag isbat; 2028 estimated from the neo-MABIMS hisab, HKO and the Saka calendar until its SKB"
+
+/// The last year Indonesia's own dates are bundled for.
+pub const LAST_YEAR: i32 = 2028
+
+/// A day and hour written as one number: 2026031918 is 19 March 2026, 18:00.
+priv fn stamp(digits: i64) -> weathrz.time.Civil {
+    weathrz.time.Civil.of(
+        (digits / 1_000_000).to_i32(),
+        (digits / 10_000 % 100).to_u32(),
+        (digits / 100 % 100).to_u32(),
+        (digits % 100).to_u32(),
+        0,
+    )
+}
+
+/// A row with settled dates.
+priv fn on(start: i64, end: i64, era: u32 = 0) -> Dated {
+    Dated { start: stamp(start), end: stamp(end), era, tentative: false }
+}
+
+/// A row that can still move by a day.
+priv fn maybe(start: i64, end: i64, era: u32 = 0) -> Dated {
+    Dated { start: stamp(start), end: stamp(end), era, tentative: true }
+}
+
+/// A holiday whose dates are written out. `showcase_hours` counts from the start.
+priv fn listed(
+    id: str,
+    greeting: str,
+    nerd_icon: u32,
+    move looks: Vec<Look>,
+    showcase_hours: i64,
+    move dates: Vec<Dated>,
+) -> EventDef {
+    EventDef {
+        id: id.clone(),
+        dates: .Listed { dates, showcase_hours, bundled: [] },
+        greeting: greeting.clone(),
+        nerd_icon,
+        looks,
+    }
+}
+
+/// How a ruled holiday lasts. `showcase_hour` counts from midnight on the day itself.
+@derive(Copy)
+struct Lasts { days: i64 = 1, eve: bool = false, showcase_hour: i64 = 10 }
+
+/// A holiday that follows a rule: one day, unless `lasts` says more.
+priv fn ruled(
+    id: str,
+    greeting: str,
+    nerd_icon: u32,
+    move looks: Vec<Look>,
+    rule: DayRule,
+    lasts: Lasts = Lasts {},
+) -> EventDef {
+    EventDef {
+        id: id.clone(),
+        dates: .Rule { rule, days: lasts.days, eve: lasts.eve, showcase_hour: lasts.showcase_hour },
+        greeting: greeting.clone(),
+        nerd_icon,
+        looks,
+    }
+}
+
+/// The same holiday, marked but not a day off.
+priv fn observance(move def: EventDef) -> EventDef { EventDef { observance: true, ..def } }
+
+/// A holiday from one moment of the year to another; each is month, day and hour.
+priv fn yearly(
+    id: str,
+    greeting: str,
+    nerd_icon: u32,
+    move looks: Vec<Look>,
+    start: (u32, u32, u32),
+    end: (u32, u32, u32),
+    showcase: (u32, u32, u32),
+) -> EventDef {
+    EventDef {
+        id: id.clone(),
+        dates: .Yearly {
+            start: Moment { month: start.0, day: start.1, hour: start.2 },
+            end: Moment { month: end.0, day: end.1, hour: end.2 },
+            showcase: Moment { month: showcase.0, day: showcase.1, hour: showcase.2 },
+        },
+        greeting: greeting.clone(),
+        nerd_icon,
+        looks,
+    }
+}
+
+/// Every bundled holiday. The order settles which of two equal ones greets first.
+pub fn bundled_days() -> Vec<EventDef> {
+    let days = home_days()
+    days.append_move(world_days())
+    days
+}
+
+priv fn home_days() -> Vec<EventDef> {
+    [
+        listed(NYEPI, "Day of Silence · Saka New Year {era}", 0xf0594, [.Calm], 15, [
+            on(2026031906, 2026032006, 1948),
+            on(2027030806, 2027030906, 1949),
+            maybe(2028032606, 2028032706, 1950),
+        ]),
+        listed(IDULFITRI, "Happy Eid al-Fitr {era} AH", 0xf0979, [.Ketupat, .Takbiran], 3, [
+            on(2026032018, 2026032500, 1447),
+            maybe(2027030918, 2027031600, 1448),
+            maybe(2028022618, 2028030200, 1449),
+        ]),
+        listed(IDULADHA, "Happy Eid al-Adha {era} AH", 0xf0979, [.Ketupat], 16, [
+            on(2026052618, 2026052900, 1447),
+            maybe(2027051618, 2027051900, 1448),
+            maybe(2028050418, 2028050700, 1449),
+        ]),
+        listed(ISRA_MIKRAJ, "Isra and Mi'raj", 0xf0979, [], 3, [
+            on(2026011518, 2026011700, 1447),
+            on(2027010418, 2027010600, 1448),
+            on(2027122518, 2027122700, 1449),
+            maybe(2028121318, 2028121500, 1450),
+        ]),
+        listed(MUHARAM, "Happy Islamic New Year {era} AH", 0xf0979, [.Torches], 3, [
+            on(2026061518, 2026061700, 1448),
+            on(2027060518, 2027060700, 1449),
+            maybe(2028052518, 2028052700, 1450),
+        ]),
+        listed(MAULID, "Mawlid of the Prophet", 0xf0979, [], 10, [
+            on(2026082500, 2026082600, 1448),
+            on(2027081500, 2027081600, 1449),
+            maybe(2028080400, 2028080500, 1450),
+        ]),
+        listed(WAISAK, "Happy Vesak {era} BE", 0xf05e2, [.Waisak], 21, [
+            on(2026053100, 2026060106, 2570),
+            on(2027052000, 2027052106, 2571),
+            maybe(2028050900, 2028051006, 2572),
+        ]),
+        ruled(JUMAT_AGUNG, "Good Friday", 0xf0144, [], .Easter(-2)),
+        ruled(PASKAH, "Happy Easter", 0xf0ab0, [.Easter], .Easter(0)),
+        ruled(KENAIKAN, "Ascension Day", 0xf0144, [], .Easter(39)),
+        ruled(KEMERDEKAAN, "Happy {nth since 1945} Independence Day, Indonesia", 0xf023b, [.Flag, .Bunting, .Kites], .Fixed { month: 8, day: 17 }),
+        ruled(PANCASILA, "Pancasila Day", 0xf023b, [.Flag], .Fixed { month: 6, day: 1 }),
+        ruled(HARI_BURUH, "Happy Labour Day", 0xf1323, [], .Fixed { month: 5, day: 1 }),
+        listed(IMLEK, "Happy Chinese New Year {era} · Year of the {animal}", 0xeef8, [.LunarNewYear], 5, [
+            on(2026021618, 2026030400, 2577),
+            on(2027020518, 2027022100, 2578),
+            maybe(2028012518, 2028021000, 2579),
+        ]),
+        listed(RAMADAN, "Ramadan Mubarak", 0xf0f67, [.Ramadan], 2, [
+            on(2026021818, 2026032018, 1447),
+            maybe(2027020718, 2027030918, 1448),
+            maybe(2028012718, 2028022618, 1449),
+        ]),
+        listed(MUDIK, "", 0xf010b, [.Mudik], 106, [
+            on(2026031400, 2026032018, 1447),
+            maybe(2027030300, 2027030918, 1448),
+            maybe(2028022000, 2028022618, 1449),
+        ]),
+        yearly(AGUSTUSAN, "", 0xf023b, [.Flag, .Bunting], (8, 1, 0), (9, 1, 0), (8, 10, 10)),
+        yearly(HALLOWEEN, "Happy Halloween", 0xf0bbf, [.Halloween], (10, 31, 0), (11, 1, 6), (10, 31, 21)),
+        yearly(CHRISTMAS_LIGHTS, "", 0xf0405, [.ChristmasLights], (12, 15, 0), (12, 27, 0), (12, 20, 21)),
+        yearly(CHRISTMAS_SEASON, "", 0xf0405, [.ChristmasLights, .Parol], (12, 1, 0), (1, 7, 0), (12, 20, 21)),
+        yearly(LIGHTS_TO_JANUARY_7, "", 0xf0405, [.ChristmasLights], (12, 15, 0), (1, 8, 0), (1, 6, 21)),
+        yearly(NEW_YEAR_LIGHTS, "", 0xf0405, [.ChristmasLights], (12, 15, 0), (1, 1, 6), (12, 30, 21)),
+        yearly(CHRISTMAS, "Merry Christmas", 0xf0405, [.Christmas], (12, 24, 0), (12, 27, 0), (12, 24, 21)),
+        yearly(NEW_YEAR, "Happy New Year", 0xf0e30, [.NewYear], (12, 31, 20), (1, 2, 0), (12, 31, 23)),
+    ]
+}

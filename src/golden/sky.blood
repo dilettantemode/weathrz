@@ -1,0 +1,52 @@
+/// Compares the sky and the weather with their recordings.
+namespace weathrz.golden.sky
+
+priv fn stars(s: weathrz.golden.Setup, mut rng: weathrz.rng.Rng) -> weathrz.animation.Stars {
+    weathrz.animation.Stars.new(s.size().width, s.size().height, mut rng)
+}
+priv fn moon(s: weathrz.golden.Setup, mut rng: weathrz.rng.Rng) -> weathrz.animation.Moon {
+    weathrz.animation.Moon.new(s.size().width, s.size().height, .None)
+}
+priv fn sun(s: weathrz.golden.Setup, mut rng: weathrz.rng.Rng) -> weathrz.animation.Sun { weathrz.animation.Sun.new() }
+priv fn clouds(s: weathrz.golden.Setup, mut rng: weathrz.rng.Rng) -> weathrz.animation.Clouds {
+    weathrz.animation.Clouds.new(s.size().width, s.size().height)
+}
+priv fn near_rain(s: weathrz.golden.Setup, mut rng: weathrz.rng.Rng) -> weathrz.animation.Raindrops {
+    weathrz.animation.Raindrops.new(.Near, s.size().width, s.size().height, .Light, mut rng)
+}
+priv fn far_rain(s: weathrz.golden.Setup, mut rng: weathrz.rng.Rng) -> weathrz.animation.Raindrops {
+    weathrz.animation.Raindrops.new(.Far, s.size().width, s.size().height, .Light, mut rng)
+}
+priv fn snow(s: weathrz.golden.Setup, mut rng: weathrz.rng.Rng) -> weathrz.animation.Snow {
+    weathrz.animation.Snow.new(s.size().width, s.size().height, .Light, mut rng)
+}
+priv fn fog(s: weathrz.golden.Setup, mut rng: weathrz.rng.Rng) -> weathrz.animation.Fog {
+    weathrz.animation.Fog.new(s.size().width, s.size().height, .Light)
+}
+priv fn thunderstorm(s: weathrz.golden.Setup, mut rng: weathrz.rng.Rng) -> weathrz.animation.Thunderstorm {
+    weathrz.animation.Thunderstorm.new(s.size().width, s.size().height, mut rng)
+}
+priv fn leaves(s: weathrz.golden.Setup, mut rng: weathrz.rng.Rng) -> weathrz.animation.FallingLeaves {
+    weathrz.animation.FallingLeaves.new(s.size().width, s.size().height, mut rng)
+}
+priv fn smoke(s: weathrz.golden.Setup, mut rng: weathrz.rng.Rng) -> weathrz.animation.ChimneySmoke { weathrz.animation.ChimneySmoke.new() }
+priv fn fireflies(s: weathrz.golden.Setup, mut rng: weathrz.rng.Rng) -> weathrz.animation.Fireflies {
+    weathrz.animation.Fireflies.new(s.size().width, s.size().height)
+}
+
+pub fn main() {
+    provide { std.sys.Host } {
+        let _ = weathrz.golden.check("stars", stars)
+        let _ = weathrz.golden.check("moon", moon)
+        let _ = weathrz.golden.check("sun", sun)
+        let _ = weathrz.golden.check("clouds", clouds)
+        let _ = weathrz.golden.check("rain", near_rain)
+        let _ = weathrz.golden.check("rain_far", far_rain)
+        let _ = weathrz.golden.check("snow", snow)
+        let _ = weathrz.golden.check("fog", fog)
+        let _ = weathrz.golden.check("thunderstorm", thunderstorm)
+        let _ = weathrz.golden.check("leaves", leaves)
+        let _ = weathrz.golden.check("chimney_smoke", smoke)
+        let _ = weathrz.golden.check("fireflies", fireflies)
+    }
+}

@@ -1,0 +1,286 @@
+/// The pole by the fence: a country's flag on its day, at half-mast in mourning, or koinobori.
+namespace weathrz.animation
+
+pub const FLAGPOLE_ID: str = "holiday_flag"
+
+const FLAG_POLE_ROWS: i32 = 7
+const KOINOBORI_POLE_ROWS: i32 = 10
+const RIPPLE_PERIOD: i32 = 5
+const STILL_KMH: f32 = 3.0
+const RIPPLE_BREEZE_KMH: f32 = 15.0
+const RIPPLE_GALE_KMH: f32 = 30.0
+const LIMP_COLUMNS: u64 = 3
+const LIMP_SAG_ROWS: u64 = 2
+const PINWHEEL: [u32; 4] = ['*', '+', 'x', '+']
+const PINWHEEL_FRAMES: u64 = 4
+
+/// A country's flag. `upper` and `lower` name the colours of cells split into two stripes.
+struct FlagArt { code: str, art: str, mask: str, upper: str = "", lower: str = "" }
+
+const FLAGS: [FlagArt; 24] = [
+    FlagArt { code: "ID",
+        art:  "========\n========",
+        mask: "rrrrrrrr\nffffffff" },
+    FlagArt { code: "IN",
+        art:  "=========\n====*====\n=========",
+        mask: "ooooooooo\nffffbffff\nggggggggg" },
+    FlagArt { code: "PK",
+        art:  "=========\n====(*===\n=========",
+        mask: "ffggggggg\nffggffggg\nffggggggg" },
+    FlagArt { code: "BD",
+        art:  "=========\n==@@@====\n=========",
+        mask: "ggggggggg\nggrrrgggg\nggggggggg" },
+    FlagArt { code: "MY",
+        art:   "=(*======\n=========\n=========",
+        mask:  "byybrrrrr\nbbbbfffff\nrrrrrrrrr",
+        upper: "    rrrrr\n    rrrrr\nrrrrrrrrr",
+        lower: "    fffff\n    fffff\nfffffffff" },
+    FlagArt { code: "CN",
+        art:  "=*=.=====\n===.=====\n=========",
+        mask: "ryryrrrrr\nrrryrrrrr\nrrrrrrrrr" },
+    FlagArt { code: "JP",
+        art:  "=========\n===@@@===\n=========",
+        mask: "fffffffff\nfffrrrfff\nfffffffff" },
+    FlagArt { code: "RU",
+        art:  "=========\n=========\n=========",
+        mask: "fffffffff\nbbbbbbbbb\nrrrrrrrrr" },
+    FlagArt { code: "ET",
+        art:  "=========\n====@====\n=========",
+        mask: "ggggggggg\nyyyybyyyy\nrrrrrrrrr" },
+    FlagArt { code: "US",
+        art:   "*=*======\n=*=*=====\n=========",
+        mask:  "fbfbrrrrr\nbfbffffff\nrrrrrrrrr",
+        upper: "    rrrrr\n    rrrrr\nrrrrrrrrr",
+        lower: "    fffff\n    fffff\nfffffffff" },
+    FlagArt { code: "MX",
+        art:  "=========\n====@====\n=========",
+        mask: "gggfffrrr\ngggfnfrrr\ngggfffrrr" },
+    FlagArt { code: "NG",
+        art:  "=========\n=========\n=========",
+        mask: "gggfffggg\ngggfffggg\ngggfffggg" },
+    FlagArt { code: "BR",
+        art:  "===/=\\===\n==<=@=>==\n===\\=/===",
+        mask: "gggyyyggg\nggyybyygg\ngggyyyggg" },
+    FlagArt { code: "GB",
+        art:  "\\==|=|==/\n=========\n/==|=|==\\",
+        mask: "fbbfrfbbf\nrrrrrrrrr\nfbbfrfbbf" },
+    FlagArt { code: "SG",
+        art:  "=(*======\n=========\n=========",
+        mask: "rffrrrrrr\nrrrrrrrrr\nfffffffff" },
+    FlagArt { code: "PH",
+        art:  "*\\=======\n=@\\======\n=@/======\n*/=======",
+        mask: "yfbbbbbbb\nfyfbbbbbb\nfyfrrrrrr\nyfrrrrrrr" },
+    FlagArt { code: "TH",
+        art:  "=========\n=========\n=========\n=========\n=========",
+        mask: "rrrrrrrrr\nfffffffff\nBBBBBBBBB\nfffffffff\nrrrrrrrrr" },
+    FlagArt { code: "VN",
+        art:  "=========\n====*====\n=========",
+        mask: "rrrrrrrrr\nrrrryrrrr\nrrrrrrrrr" },
+    FlagArt { code: "KR",
+        art:  "=#=====#=\n===(@)===\n=#=====#=",
+        mask: "fufffffuf\nfffrrbfff\nfufffffuf" },
+    FlagArt { code: "AU",
+        art:  "\\|/===*==\n-+-==*=*=\n=*====*==",
+        mask: "rfrBBBfBB\nfrfBBfBfB\nBfBBBBfBB" },
+    FlagArt { code: "DE",
+        art:  "=========\n=========\n=========",
+        mask: "uuuuuuuuu\nrrrrrrrrr\nyyyyyyyyy" },
+    FlagArt { code: "FR",
+        art:  "=========\n=========\n=========",
+        mask: "BBBfffrrr\nBBBfffrrr\nBBBfffrrr" },
+    FlagArt { code: "EG",
+        art:  "=========\n====@====\n=========",
+        mask: "rrrrrrrrr\nffffyffff\nuuuuuuuuu" },
+    FlagArt { code: "TR",
+        art:  "=========\n==(*=====\n=========",
+        mask: "rrrrrrrrr\nrrffrrrrr\nrrrrrrrrr" },
+]
+
+/// A streamer over three carp.
+const KOINOBORI: str = "=~=~=~=\n<'))))))><\n<')))))><\n<'))))><"
+const KOINOBORI_MASK: str = "bryfgbr\nBfBBBBBBBB\nrfrrrrrrr\ncfcccccc"
+
+/// What the pole carries; a flag is named by its place in `FLAGS`.
+@derive(Copy, Eq, Show)
+enum Banner { Flag { index: u64 }, Lowered { index: u64 }, Koinobori }
+
+/// A cloth as it flies, counted from the pole, and as it hangs in still air.
+struct Cloth { flying: Vec<HolidayCell>, hanging: Vec<HolidayCell>, rows: i32 }
+
+priv fn mask_letters(mask: str) -> Vec<Vec<u32>> {
+    let out: Vec<Vec<u32>> = []
+    for row in mask.lines() { out.push(weathrz.util.chars(row)) }
+    out
+}
+
+/// The flag bunched up into three columns that sag below its last row.
+priv fn hung_flag(mask: str) -> Vec<HolidayCell> {
+    let letters = mask_letters(mask)
+    let deep = letters.len() + LIMP_SAG_ROWS
+    let out: Vec<HolidayCell> = []
+    for dy in 0..deep {
+        let from = dy * letters.len() / deep
+        let hem = dy + 1 == deep
+        let columns = if hem { LIMP_COLUMNS - 1 } else { LIMP_COLUMNS }
+        for column in 0..columns {
+            let letter = letters[from][(2 * column + 1) * letters[from].len() / (2 * LIMP_COLUMNS)]
+            let ch: u32 = if column + 1 < columns { '=' } else if hem { '\'' } else { ')' }
+            out.push(HolidayCell { dx: column.to_i32(), dy: dy.to_i32(), ch, letter })
+        }
+    }
+    out
+}
+
+/// The streamer beside the pole and each carp head up on a string of its own.
+priv fn hung_carp(mask: str) -> Vec<HolidayCell> {
+    let strands = mask_letters(mask)
+    let out: Vec<HolidayCell> = []
+    for strand in 0..strands.len() {
+        let letters = strands[strand].view_of()
+        let length = letters.len() / 2 - 1
+        for dy in 0..length {
+            let (ch, letter): (u32, u32) = if strand == 0 {
+                ('~', letters[dy * 2])
+            } else if dy == 0 {
+                ('o', letters[0])
+            } else if dy + 1 == length {
+                ('v', letters[2])
+            } else {
+                ('}', letters[2])
+            }
+            let dx = weathrz.util.less64(2 * strand, 1).to_i32()
+            out.push(HolidayCell { dx, dy: (strand + dy).to_i32(), ch, letter })
+        }
+    }
+    out
+}
+
+priv fn flag_cloth(flag: FlagArt) -> Cloth {
+    let flying = holiday_cells(flag.art, flag.mask)
+    // Each stripe cell pairs the letter of its upper half with the one of its lower half.
+    let stripes = holiday_cells(flag.upper, flag.lower)
+    for cell in mut flying {
+        for stripe in stripes {
+            if stripe.dx == cell.dx && stripe.dy == cell.dy { cell.halves = .Some((stripe.ch, stripe.letter)) }
+        }
+    }
+    Cloth { flying: move flying, hanging: hung_flag(flag.mask), rows: flag.art.lines().len().to_i32() }
+}
+
+priv fn koinobori_cloth() -> Cloth {
+    Cloth { flying: holiday_cells(KOINOBORI, KOINOBORI_MASK), hanging: hung_carp(KOINOBORI_MASK), rows: 4 }
+}
+
+priv fn flag_of(country: str) -> Option<u64> {
+    for i in 0..FLAGS.len() { if std.text.eq_ignore_ascii_case(FLAGS[i].code, country) { return .Some(i) } }
+    .None
+}
+
+priv fn banner_for(events: weathrz.events.ActiveEvents) -> Option<Banner> {
+    if events.has(.Koinobori) { return .Some(.Koinobori) }
+    let .Some(country) = events.country_of(.Flag) else { return .None }
+    let .Some(index) = flag_of(country) else { return .None }
+    .Some(if events.has(.HalfMast) { .Lowered(index) } else { .Flag(index) })
+}
+
+priv fn pole_x(door: weathrz.scene.DoorAnchor) -> i32 { house_left(door) + weathrz.scene.HOUSE_WIDTH.to_i32() + 2 }
+
+/// How many frames a ripple takes to move one column.
+priv fn ripple_step(wind_kmh: f32) -> u64 {
+    if wind_kmh < RIPPLE_BREEZE_KMH { 9 } else if wind_kmh < RIPPLE_GALE_KMH { 6 } else { 3 }
+}
+
+priv fn rippled(ch: u32, fish: bool) -> u32 {
+    match ch {
+        '=' => '~'
+        ')' if fish => '}'
+        '(' if fish => '{'
+        _ => ch
+    }
+}
+
+/// The cell as the wind shows it: on the crest of a ripple, and mirrored when it blows west.
+priv fn blown(cell: HolidayCell, fish: bool, west: bool, phase: i32) -> HolidayCell {
+    let crest = (cell.dx + cell.dy - phase) % RIPPLE_PERIOD == 0
+    let ch = if crest && cell.halves.is_none() { rippled(cell.ch, fish) } else { cell.ch }
+    if west { HolidayCell { dx: -cell.dx, ch: mirror_char(ch) ?? ch, ..cell } } else { HolidayCell { ch, ..cell } }
+}
+
+priv fn placed_banner(
+    banner: Banner, cloth: Cloth, door: weathrz.scene.DoorAnchor, size: Size, wind: Wind, frame: u64,
+) -> Vec<Placed> {
+    let fish = banner is .Koinobori
+    let still = wind.speed_kmh < STILL_KMH
+    let x = pole_x(door)
+    let ground = door.ground_y.to_i32()
+    let pole_rows = if fish { KOINOBORI_POLE_ROWS } else { FLAG_POLE_ROWS }
+    let top = ground - pole_rows
+    let hoisted = if banner is .Lowered(_) { top + (pole_rows - cloth.rows) / 2 } else { top }
+    let turn = if still { 0 } else { frame / PINWHEEL_FRAMES % PINWHEEL.len() }
+    let out: Vec<Placed> = []
+    push_placed(mut out, x, top - 1, if fish { PINWHEEL[turn] } else { 'o' }, 'y', size)
+    for y in top..ground { push_placed(mut out, x, y, '|', 'u', size) }
+    if still {
+        for cell in cloth.hanging {
+            if hoisted + cell.dy < ground { push_cell(mut out, cell, x + 1, hoisted, size) }
+        }
+        return out
+    }
+    let west = blows_east(wind) < -0.2
+    let phase = (frame / ripple_step(wind.speed_kmh)).to_i32()
+    let edge = if west { x - 1 } else { x + 1 }
+    for cell in cloth.flying { push_cell(mut out, blown(cell, fish, west, phase), edge, hoisted, size) }
+    out
+}
+
+pub struct Flagpole {
+    priv flags: Vec<Cloth>
+    priv carp: Cloth
+    priv frame: u64
+    priv wind: Wind
+}
+
+pub fn Flagpole.new() -> Flagpole {
+    let flags: Vec<Cloth> = []
+    for flag in FLAGS { flags.push(flag_cloth(flag)) }
+    let calm = Wind { speed_kmh: 0.0, direction_deg: 270.0 }
+    Flagpole { flags: move flags, carp: koinobori_cloth(), frame: 0, wind: calm }
+}
+
+priv fn cloth_on(f: Flagpole, banner: Banner) -> view Cloth {
+    match banner {
+        .Flag(index) => f.flags[index]
+        .Lowered(index) => f.flags[index]
+        .Koinobori => f.carp
+    }
+}
+
+pub impl System for Flagpole {
+    fn id(s: Self) -> str { FLAGPOLE_ID }
+
+    fn layer(s: Self) -> RenderLayer { .PostScene }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool { ctx.door.is_some() && banner_for(ctx.events).is_some() }
+
+    fn on_wind(mut s: Self, wind: Wind) { s.wind = wind }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) { s.frame += 1 }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        let .Some(door) = ctx.door else { return }
+        let .Some(banner) = banner_for(ctx.events) else { return }
+        // Nothing is known about the wind while offline, so the cloth hangs.
+        let wind = if ctx.state.is_offline { Wind { speed_kmh: 0.0, ..s.wind } } else { s.wind }
+        let palette = ctx.colors.palette
+        let glyphs = ctx.state.glyphs
+        for cell in placed_banner(banner, cloth_on(s, banner), door, ctx.size, wind, s.frame) {
+            if cell.halves is .Some(stripes) && glyphs != .Ascii {
+                let (upper, lower) = stripes
+                r.render_char_on(cell.x, cell.y, '▀', holiday_ink(upper, palette), holiday_ink(lower, palette))
+            } else {
+                let ch = weathrz.glyphs.swap(glyphs, .Cloth, cell.ch)
+                r.render_char(cell.x, cell.y, ch, holiday_ink(cell.letter, palette))
+            }
+        }
+    }
+}

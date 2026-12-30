@@ -1,0 +1,123 @@
+/// Water thrown across the yard at Songkran, and the wet patches it leaves for a while.
+namespace weathrz.animation
+
+pub const SONGKRAN_ID: str = "songkran_water"
+
+const WATER_LETTERS: [u32; 2] = ['c', 'b']
+const MAX_THROWS: u64 = 10
+const SHORTEST_THROW_GAP: u32 = 3
+const LONGEST_THROW_GAP: u32 = 10
+const LEAST_LIFT: f32 = 0.45
+const MOST_LIFT: f32 = 0.65
+const LEAST_REACH: f32 = 0.6
+const MOST_REACH: f32 = 1.0
+const WATER_GRAVITY: f32 = 0.02
+/// A throw shows this many drops, each this many frames behind the one before it.
+const TRAIL_DROPS: u32 = 6
+const TRAIL_STEP: u32 = 2
+const WET_FRAMES: u32 = 90
+const MAX_WET: u64 = 60
+const SPLASH_REACH: i32 = 2
+const SPLASH_BELOW_GROUND: i32 = 4
+
+/// Water on its way: thrown from (`x`, `y`), `toward` the east (1) or the west (-1).
+@derive(Copy)
+struct WaterThrow { x: f32, y: f32, toward: f32, reach: f32, lift: f32, age: u32, letter: u32 }
+
+@derive(Copy)
+struct WetSpot { spot: Placed, age: u32 }
+
+pub struct Songkran {
+    priv throws: Vec<WaterThrow>
+    priv wet: Vec<WetSpot>
+    priv wait: u32
+    priv day: Option<std.time.Date>
+}
+
+pub fn Songkran.new() -> Songkran { Songkran { throws: [], wet: [], wait: 0, day: .None } }
+
+/// Where the water is `frame` frames after it was thrown.
+priv fn water_at(w: WaterThrow, frame: u32) -> (i32, i32) {
+    let t = frame.to_f32()
+    let x = w.x + w.toward * w.reach * t
+    let y = w.y - w.lift * t + WATER_GRAVITY * t * t
+    (x.round().to_i32(), y.round().to_i32())
+}
+
+priv fn has_landed(w: WaterThrow) -> bool { w.age > 0 && water_at(w, w.age).1 > w.y.to_i32() }
+
+priv fn push_water(mut out: Vec<Placed>, w: WaterThrow, size: Size) {
+    for drop in 0..TRAIL_DROPS {
+        let behind = drop * TRAIL_STEP
+        if behind > w.age { return }
+        let (x, y) = water_at(w, w.age - behind)
+        push_placed(mut out, x, y, if drop == 0 { 'o' } else { '.' }, w.letter, size)
+    }
+}
+
+priv fn splash(mut wet: Vec<WetSpot>, w: WaterThrow, size: Size, ground: i32, mut rng: weathrz.rng.Rng) {
+    let (x, _) = water_at(w, w.age)
+    let spots: Vec<Placed> = []
+    for dx in -SPLASH_REACH..SPLASH_REACH + 1 {
+        let y = ground + rng.pick_i32(0, SPLASH_BELOW_GROUND)
+        push_placed(mut spots, x + dx, y, if dx == 0 { '~' } else { ',' }, w.letter, size)
+    }
+    for spot in spots { wet.push(WetSpot { spot, age: 0 }) }
+    wet.drop_front(weathrz.util.less64(wet.len(), MAX_WET))
+}
+
+priv fn throw_water(width: u16, ground: i32, mut rng: weathrz.rng.Rng) -> WaterThrow {
+    let x = rng.pick_i32(4, width.to_i32() - 5).to_f32()
+    let toward: f32 = if rng.chance(0.5) { 1.0 } else { -1.0 }
+    let reach = rng.span(LEAST_REACH, MOST_REACH)
+    let lift = rng.span(LEAST_LIFT, MOST_LIFT)
+    let letter = WATER_LETTERS[rng.pick(0, WATER_LETTERS.len() - 1)]
+    WaterThrow { x, y: (ground - 1).to_f32(), toward, reach, lift, age: 0, letter }
+}
+
+priv fn step_songkran(mut s: Songkran, day: std.time.Date, size: Size, horizon_y: u16, mut rng: weathrz.rng.Rng) {
+    if s.day != .Some(day) {
+        s.day = .Some(day)
+        s.throws.clear()
+        s.wet.clear()
+    }
+    for spot in mut s.wet { spot.age += 1 }
+    s.wet.retain { spot => spot.age < WET_FRAMES }
+    let ground = horizon_y.to_i32()
+    for thrown in mut s.throws {
+        thrown.age += 1
+        if has_landed(thrown) { splash(mut s.wet, thrown, size, ground, mut rng) }
+    }
+    s.throws.retain { thrown => !has_landed(thrown) }
+    if s.wait > 0 {
+        s.wait -= 1
+        return
+    }
+    if s.throws.len() < MAX_THROWS && size.width > 8 { s.throws.push(throw_water(size.width, ground, mut rng)) }
+    s.wait = rng.pick_u32(SHORTEST_THROW_GAP, LONGEST_THROW_GAP)
+}
+
+priv fn placed_water(s: Songkran, size: Size) -> Vec<Placed> {
+    let out: Vec<Placed> = []
+    for wet in s.wet { out.push(wet.spot) }
+    for thrown in s.throws { push_water(mut out, thrown, size) }
+    out
+}
+
+pub impl System for Songkran {
+    fn id(s: Self) -> str { SONGKRAN_ID }
+
+    fn layer(s: Self) -> RenderLayer { .PostScene }
+
+    fn is_active(s: Self, ctx: FrameContext) -> bool {
+        ctx.events.has(.Songkran) && ctx.conditions.sun.is_day && !ctx.conditions.veils_the_sky()
+    }
+
+    fn update(mut s: Self, ctx: FrameContext, mut rng: weathrz.rng.Rng, mut commands: FrameCommands) {
+        step_songkran(mut s, ctx.events.now.date(), ctx.size, ctx.horizon_y, mut rng)
+    }
+
+    fn render(mut s: Self, mut r: weathrz.render.Renderer, ctx: FrameContext) {
+        draw_placed_in_front(mut r, placed_water(s, ctx.size), ctx.colors.palette)
+    }
+}

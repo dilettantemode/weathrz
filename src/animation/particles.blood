@@ -1,0 +1,10 @@
+/// What everything that drifts through the air shares.
+namespace weathrz.animation
+
+/// The cell a point falls in, unless it is a whole cell or more past the left or top edge.
+pub fn cell_under(x: f32, y: f32) -> Option<(u16, u16)> {
+    if x > -1.0 && y > -1.0 { .Some((x.to_u16(), y.to_u16())) } else { .None }
+}
+
+/// The share of a wind that blows from left to right, given where it comes from.
+pub fn rightward(direction_deg: f32) -> f32 { -weathrz.libm.sin(direction_deg * (std.f32.PI / 180.0)) }

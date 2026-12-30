@@ -1,0 +1,6 @@
+namespace weathrz.animation
+
+test "smoke shades follow the share of life" {
+    let shades: [(f32, u64); 6] = [(0.0, 0), (0.29, 0), (0.3, 1), (0.59, 1), (0.6, 2), (1.0, 2)]
+    for (life, shade) in shades { assert smoke_shade(life) == shade }
+}

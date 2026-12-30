@@ -1,0 +1,112 @@
+/// The countries whose holidays are bundled, and which of them a place is in.
+namespace weathrz.events
+
+/// Farther than this from every known city is the open sea.
+const NEAREST_KM: f64 = 1200.0
+const EARTH_KM: f64 = 6371.0
+const DEGREE_IN_RADIANS: f64 = 0.017_453_292_519_943_295
+
+pub const COUNTRIES: [(str, str); 24] = [
+    ("AU", "Australia"),
+    ("BD", "Bangladesh"),
+    ("BR", "Brazil"),
+    ("CN", "China"),
+    ("DE", "Germany"),
+    ("EG", "Egypt"),
+    ("ET", "Ethiopia"),
+    ("FR", "France"),
+    ("GB", "United Kingdom"),
+    ("ID", "Indonesia"),
+    ("IN", "India"),
+    ("JP", "Japan"),
+    ("KR", "South Korea"),
+    ("MX", "Mexico"),
+    ("MY", "Malaysia"),
+    ("NG", "Nigeria"),
+    ("PH", "Philippines"),
+    ("PK", "Pakistan"),
+    ("RU", "Russia"),
+    ("SG", "Singapore"),
+    ("TH", "Thailand"),
+    ("TR", "Türkiye"),
+    ("US", "United States"),
+    ("VN", "Vietnam"),
+]
+
+/// A city that shows which country the land around it is.
+struct Anchor { code: str, latitude: f64, longitude: f64 }
+
+priv fn anchors() -> Vec<Anchor> {
+    let out: Vec<Anchor> = []
+    for line in weathrz.assets.PLACES.lines() {
+        if line.starts_with("#") { continue }
+        let parts = line.split_whitespace()
+        if parts.len() < 3 { continue }
+        let latitude = std.num.parse_f64(parts[1]) catch { _ => continue }
+        let longitude = std.num.parse_f64(parts[2]) catch { _ => continue }
+        out.push(Anchor { code: parts[0].clone(), latitude, longitude })
+    }
+    out
+}
+
+priv fn distance_km(from: (f64, f64), to: (f64, f64)) -> f64 {
+    let lat1 = from.0 * DEGREE_IN_RADIANS
+    let lat2 = to.0 * DEGREE_IN_RADIANS
+    let across = ((lat2 - lat1) / 2.0).sin()
+    let along = ((to.1 - from.1) * DEGREE_IN_RADIANS / 2.0).sin()
+    let h = across * across + lat1.cos() * lat2.cos() * along * along
+    2.0 * EARTH_KM * h.sqrt().min(1.0).asin()
+}
+
+/// The code of the country at a place: nothing at sea, `other` on land outside the bundled ones.
+pub fn country_at(latitude: f64, longitude: f64) -> Option<str> {
+    let nearest = ""
+    let best = std.f64.INFINITY
+    for anchor in anchors() {
+        let km = distance_km((latitude, longitude), (anchor.latitude, anchor.longitude))
+        if km < best {
+            best = km
+            nearest = anchor.code.clone()
+        }
+    }
+    if !(best <= NEAREST_KM) { return .None }
+    .Some(if country_name(nearest) is .Some(_) { nearest } else { "other" })
+}
+
+pub fn country_name(code: str) -> Option<str> {
+    for (known, name) in COUNTRIES { if known == code { return .Some(name.clone()) } }
+    .None
+}
+
+/// The bundled country with this code, in any case; `UK` is `GB`.
+pub fn known_country(text: str) -> Option<str> {
+    let wanted = std.text.ascii_upper_str(text.trim())
+    let code = if wanted == "UK" { "GB" } else { wanted }
+    if country_name(code) is .Some(_) { .Some(code) } else { .None }
+}
+
+/// Reads the `country` setting, or answers the warning to show.
+pub fn parse_country(text: str) -> Result<CountrySetting, str> {
+    let wanted = text.trim()
+    match std.text.ascii_upper_str(wanted) {
+        "" | "AUTO" => return .Ok(.Auto)
+        "NONE" => return .Ok(.Nowhere)
+        _ => ()
+    }
+    if known_country(wanted) is .Some(code) { return .Ok(.Fixed(code.clone())) }
+    let codes: Vec<str> = []
+    for (code, _) in COUNTRIES { codes.push(code.clone()) }
+    .Err("country = \"$wanted\" is not known (use \"auto\", \"none\" or one of ${weathrz.util.join(codes, ", ")}); using \"auto\"")
+}
+
+/// The country whose holidays to keep at a place.
+pub fn country_for(setting: CountrySetting, latitude: f64, longitude: f64) -> Option<str> {
+    match setting {
+        .Auto => {
+            let .Some(code) = country_at(latitude, longitude) else { return .None }
+            if code == "other" { .None } else { .Some(code) }
+        }
+        .Fixed(code) => .Some(code.clone())
+        .Nowhere => .None
+    }
+}

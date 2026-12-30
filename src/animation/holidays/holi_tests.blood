@@ -1,0 +1,35 @@
+namespace weathrz.animation
+
+const HOLI_PANE: Size = Size { width: 120, height: 32 }
+
+test "puffs grow and then leave stains in the yard" {
+    let rng = weathrz.rng.Rng.from_seed(3)
+    let holi = HoliColours.new()
+    for _ in 0..30 * 30 {
+        step_holi(mut holi, date_of(2027, 3, 23), HOLI_PANE, 25, mut rng)
+        assert holi.puffs.len() <= MAX_PUFFS
+    }
+    assert !holi.stains.is_empty()
+    for stain in holi.stains { assert stain.y > 25 && stain.y < 32 }
+    assert different_letters(placed_holi(holi, HOLI_PANE)) >= 3
+}
+
+test "stains wash away the next day" {
+    let rng = weathrz.rng.Rng.from_seed(5)
+    let holi = HoliColours.new()
+    for _ in 0..30 * 30 { step_holi(mut holi, date_of(2027, 3, 23), HOLI_PANE, 25, mut rng) }
+    step_holi(mut holi, date_of(2028, 3, 11), HOLI_PANE, 25, mut rng)
+    assert holi.stains.is_empty()
+}
+
+test "a puff starts as one grain and stays inside the pane" {
+    let pane = Size { width: 10, height: 32 }
+    let last = HoliPuff { x: 1, y: 30, age: PUFF_FRAMES - 1, letter: 'm' }
+    let cloud: Vec<Placed> = []
+    push_puff(mut cloud, last, pane)
+    assert !cloud.is_empty()
+    for cell in cloud { assert cell.x < 10 && cell.y < 32 }
+    let grain: Vec<Placed> = []
+    push_puff(mut grain, HoliPuff { age: 0, ..last }, pane)
+    assert grain.len() == 1
+}

@@ -1,0 +1,534 @@
+namespace weathrz.app
+
+const WIB: i64 = 7 * 3600
+const CET: i64 = 3600
+
+/// The scene's clock set to a local time, `offset` seconds ahead of UTC.
+priv fn moment(year: i32, month: u32, day: u32, hour: u32, minute: u32, offset: i64) -> Now {
+    let local = weathrz.time.Civil.of(year, month, day, hour, minute)
+    Now { local, utc: local.to_utc(offset), real: local.to_utc(offset), ns: 1_000_000_000 }
+}
+
+/// Some ordinary real time, for scenes whose clock was not set.
+priv fn today() -> Now { moment(2026, 10, 20, 10, 0, CET) }
+
+priv fn tokyo_night() -> weathrz.theme.ThemeColors { weathrz.theme.builtin("tokyo-night") }
+
+priv fn choose(dated: bool, night: bool) -> Options {
+    Options {
+        night, dated,
+        events: weathrz.events.EventSettings.in_country("ID"),
+        flyers: weathrz.animation.FlyerSettings.new(),
+        hidden: weathrz.hide.HideSet {},
+    }
+}
+
+priv fn build(config: weathrz.config.Config, move options: Options, width: u16, height: u16, now: Now) -> App {
+    let rng = weathrz.rng.Rng.from_seed(99)
+    App.new(config, move options, .Some(.Clear), tokyo_night(), width, height, now, mut rng)
+}
+
+/// A clear simulated day in Indonesia, on the default config.
+priv fn plain_app(dated: bool, now: Now) -> App { build(weathrz.config.Config {}, choose(dated, false), 110, 32, now) }
+
+/// No stars, no clouds, plain characters: the set-up of the recorded frames.
+priv fn quiet_app(width: u16, height: u16, flyers: weathrz.animation.FlyerSettings, kite: bool, now: Now) -> App {
+    let config = weathrz.config.Config { hide: ["stars", "clouds"], icons: "nerd", glyphs: "ascii" }
+    let (hidden, _) = weathrz.hide.HideSet.parse(config.hide)
+    let options = Options { flyers: flyers.clone(), kite, hidden, ..choose(true, false) }
+    build(config, move options, width, height, now)
+}
+
+priv fn screen(width: u16, height: u16) -> weathrz.render.Renderer { weathrz.render.Renderer.headless(width, height) }
+
+/// One frame of `app` as text.
+priv fn shown(mut app: App, now: Now) -> str {
+    let r = screen(110, 32)
+    let rng = weathrz.rng.Rng.from_seed(1)
+    app.draw_frame(mut r, mut rng, now)
+    r.text()
+}
+
+priv fn saved_reading() -> weathrz.weather.WeatherData {
+    weathrz.weather.WeatherData { temperature: 29.0, ..simulated_weather(.Cloudy, false) }
+}
+
+priv fn temperature(app: App) -> Option<f64> {
+    match app.state.current_weather { .Some(weather) => .Some(weather.temperature), .None => .None }
+}
+
+test "Nyepi darkens the windows and dims the greeting" {
+    let night = tokyo_night().night
+    let calm = calm_colors(night, true)
+    assert night.window != night.palette[1]
+    assert calm.window == night.palette[1]
+    assert calm.hud_greeting == night.hud_location
+    assert calm_colors(night, false) == night
+}
+
+test "the garden follows the place and the weather" {
+    let app = plain_app(false, today())
+    let none = weathrz.events.ActiveEvents.none()
+    assert app.garden(none).main == .Round
+    assert app.garden(none).ornaments is .None
+    let christmas = weathrz.events.resolve(weathrz.time.Civil.of(2026, 12, 20, 21, 0), app.events)
+    assert app.garden(christmas).ornaments is .Some(_)
+    app.state.location = weathrz.weather.WeatherLocation { latitude: -6.2088, longitude: 106.8456 }
+    assert app.garden(none).main == .Round
+    app.state.location.latitude = 52.52
+    app.state.current_weather = .Some(weathrz.weather.WeatherData { temperature: -4.0, wind_speed: 50.0 / 3.6, ..simulated_weather(.Clear, false) })
+    assert app.garden(none).main == .Bare
+    let sways = false
+    for frame in 0..60 {
+        app.frame = frame
+        if app.garden(none).sway != 0 { sways = true }
+    }
+    assert sways
+    app.trees = .Fixed { climate: .Dry }
+    assert app.garden(none).main == .Saguaro
+}
+
+test "offline with a saved reading shows it and its age" {
+    let app = plain_app(false, today())
+    app.state.current_weather = .None
+    let note = app.weather_failed("timed out", .Some((saved_reading(), 7_300)), today())
+    assert temperature(app) == .Some(29.0)
+    assert app.state.is_offline
+    assert note == "Offline · reading from 2 h ago · timed out"
+}
+
+test "the bar shows how old the offline reading is and keeps counting" {
+    let now = today()
+    let app = plain_app(false, now)
+    app.state.current_weather = .None
+    let _ = app.weather_failed("timed out", .Some((saved_reading(), 7_300)), now)
+    assert shown(mut app, now).contains("OFFLINE · 2 h ago")
+    let later = Now { real: now.real.plus(weathrz.time.HOUR), ..now }
+    let _ = app.weather_failed("timed out", .None, later)
+    assert shown(mut app, later).contains("OFFLINE · 3 h ago")
+    app.apply_weather(saved_reading(), later)
+    assert !shown(mut app, later).contains("OFFLINE")
+}
+
+test "offline the sky follows the real sun, not the old reading" {
+    let now = today()
+    let app = plain_app(false, now)
+    let real_day = weathrz.astro.sun_is_up(app.state.location.latitude, app.state.location.longitude, now.utc)
+    let stale = saved_reading()
+    stale.sun.is_day = !real_day
+    app.apply_weather(move stale, now)
+    let _ = shown(mut app, now)
+    assert app.state.weather_conditions.sun.is_day == !real_day
+    let _ = app.weather_failed("timed out", .None, now)
+    let _ = shown(mut app, now)
+    assert app.state.weather_conditions.sun.is_day == real_day
+    assert app.state.current_weather is .Some(weather) && weather.sun.is_day == real_day
+}
+
+test "a long attribution never pushes past the left edge" {
+    let app = plain_app(false, today())
+    for length in [107u64, 108, 109, 110, 200] {
+        app.attribution = "x".repeat(length)
+        let _ = shown(mut app, today())
+    }
+    app.attribution = "Offline · retrying"
+    let text = shown(mut app, today())
+    let last = ""
+    for line in text.lines() { last = line.trim_end() }
+    assert last.ends_with("Offline · retrying")
+    assert weathrz.util.width(last) == 108
+}
+
+test "offline without a reading invents nothing" {
+    let app = plain_app(false, today())
+    app.state.current_weather = .None
+    let note = app.weather_failed("timed out", .None, today())
+    assert app.state.current_weather is .None
+    assert app.state.is_offline
+    assert note.contains("retrying")
+    app.state.update_cached_info(today().real)
+    assert app.state.cached_weather_info.starts_with("Offline · retrying")
+}
+
+test "offline keeps the reading already shown" {
+    let app = plain_app(false, today())
+    let note = app.weather_failed("timed out", .Some((saved_reading(), 60)), today())
+    assert temperature(app) == .Some(20.0)
+    assert app.state.is_offline
+    assert note.contains("last reading")
+}
+
+test "a simulated scene on the real clock keeps the fixed sun" {
+    let app = plain_app(false, today())
+    let _ = shown(mut app, today())
+    assert app.state.sun_sky is .None && app.state.moon_sky is .None
+}
+
+test "a winter evening preview is night" {
+    let now = moment(2026, 12, 21, 17, 30, CET)
+    let app = plain_app(true, now)
+    let _ = shown(mut app, now)
+    assert !app.state.weather_conditions.sun.is_day
+}
+
+test "animation wind converts metres per second to km/h" {
+    let wind = wind_of(weathrz.weather.WeatherData { wind_speed: 10.0, wind_direction: 90.0, ..simulated_weather(.Clear, false) })
+    assert (wind.speed_kmh - 36.0).abs() < 0.001
+    assert wind.direction_deg == 90.0
+}
+
+test "simulated wind is stored in metres per second" {
+    assert (wind_of(simulated_weather(.Rain, false)).speed_kmh - 10.0).abs() < 0.001
+    assert (wind_of(simulated_weather(.Thunderstorm, false)).speed_kmh - 45.0).abs() < 0.001
+}
+
+test "simulated snow and freezing rain read below zero" {
+    let cold: [weathrz.weather.WeatherCondition; 4] = [.Snow, .SnowGrains, .SnowShowers, .FreezingRain]
+    for condition in cold { assert simulated_weather(condition, false).temperature < 0.0 }
+    assert simulated_weather(.Rain, false).temperature == 20.0
+}
+
+test "quiet ticks in a tiny pane never reach the fireworks" {
+    let now = moment(2026, 12, 31, 23, 30, WIB)
+    let app = build(weathrz.config.Config {}, choose(true, true), 12, 30, now)
+    let rng = weathrz.rng.Rng.from_seed(3)
+    for _ in 0..2000 { app.advance_quietly(12, 30, mut rng, now) }
+    assert app.frame == 0
+}
+
+test "quiet ticks follow the pane after a resize" {
+    let app = plain_app(false, today())
+    let rng = weathrz.rng.Rng.from_seed(4)
+    app.advance_quietly(60, 20, mut rng, today())
+    let layout = app.scene.layout()
+    assert layout.width == 60 && layout.height == 20
+}
+
+test "a frame shows the house and the weather" {
+    let app = plain_app(false, today())
+    let text = shown(mut app, today())
+    assert text.contains("[___]") && text.contains("Weather: Clear")
+}
+
+test "a set clock's sky follows the sun at the location" {
+    let cases = [
+        (moment(2026, 10, 30, 22, 10, 0), false, false),
+        (moment(2026, 10, 30, 22, 45, 0), false, true),
+        (moment(2026, 10, 31, 10, 35, 0), false, true),
+        (moment(2026, 10, 31, 11, 0, 0), false, false),
+        (moment(2026, 10, 31, 3, 0, 0), true, false),
+    ]
+    for (now, night, day) in cases {
+        let app = build(weathrz.config.Config {}, choose(true, night), 110, 32, now)
+        app.state.location = weathrz.weather.WeatherLocation { latitude: -6.2088, longitude: 106.8456 }
+        app.follow_sky(now)
+        assert app.state.weather_conditions.sun.is_day == day
+    }
+}
+
+test "the sun follows the clock and the location" {
+    let now = moment(2026, 10, 19, 17, 0, WIB)
+    let app = plain_app(true, now)
+    let _ = shown(mut app, now)
+    let expected = weathrz.astro.sun_sky(52.52, 13.41, weathrz.time.Civil.of(2026, 10, 19, 10, 0).to_utc(0))
+    assert app.state.sun_sky is .Some(sky) && (sky.elevation_deg - expected.elevation_deg).abs() < 0.05
+}
+
+/// Whether `sign` shows up within 1500 frames of a busy sky with one special flyer.
+priv fn sees(sign: str, flyer: str, hide: Vec<str>, night: bool, seed: u64, now: Now) -> bool {
+    let (hidden, _) = weathrz.hide.HideSet.parse(hide)
+    let flyers = weathrz.animation.FlyerSettings { every: .Busy, specials: 1, characters: [flyer.clone()], ..weathrz.animation.FlyerSettings.new() }
+    let app = build(weathrz.config.Config {}, Options { flyers, hidden, ..choose(true, night) }, 110, 32, now)
+    let r = screen(110, 32)
+    let rng = weathrz.rng.Rng.from_seed(seed)
+    for _ in 0..1500 {
+        app.draw_frame(mut r, mut rng, now)
+        if r.text().contains(sign) { return true }
+    }
+    false
+}
+
+test "Nyepi night keeps the sky empty" {
+    assert !sees("(_________)", "ufo", [], true, 8, moment(2027, 3, 8, 21, 0, WIB))
+    assert sees("(_________)", "ufo", [], true, 8, moment(2027, 3, 9, 21, 0, WIB))
+}
+
+test "hiding the moon keeps the moon biker home" {
+    let now = moment(2026, 10, 26, 21, 0, CET)
+    assert sees("*@*", "moon-biker", [], false, 26, now)
+    assert !sees("*@*", "moon-biker", ["moon"], false, 26, now)
+}
+
+test "an unfocused pane draws less often but keeps the pace" {
+    let cases: [(bool, u32, u32, u64, u32); 10] = [
+        (true, 30, 10, 33, 1), (false, 30, 10, 100, 3), (false, 30, 0, 33, 1), (true, 15, 10, 66, 2), (false, 15, 30, 66, 2),
+        (true, 20, 10, 66, 2), (true, 24, 10, 33, 1), (true, 12, 10, 100, 3), (true, 7, 10, 133, 4), (false, 30, 6, 166, 5),
+    ]
+    for (focused, fps, idle, wait, ticks) in cases { assert frame_plan(focused, fps, idle) == (wait, ticks) }
+}
+
+priv fn blow(mut app: App, speed_kmh: f32) {
+    app.animations.tell(.Wind { wind: weathrz.animation.Wind { speed_kmh, direction_deg: 225.0 } })
+}
+
+test "quiet ticks move the scene without drawing" {
+    let now = moment(2026, 10, 20, 10, 0, CET)
+    let rng = weathrz.rng.Rng.from_seed(5)
+    let quiet = quiet_app(110, 32, weathrz.animation.FlyerSettings.new(), true, now)
+    blow(mut quiet, 20.0)
+    for _ in 0..200 { quiet.advance_quietly(110, 32, mut rng, now) }
+    assert shown(mut quiet, now).contains("+-|")
+    let fresh = quiet_app(110, 32, weathrz.animation.FlyerSettings.new(), true, now)
+    blow(mut fresh, 20.0)
+    assert !shown(mut fresh, now).contains("+-|")
+}
+
+test "a tiny pane shows a note instead of the scene" {
+    let app = plain_app(false, today())
+    let rng = weathrz.rng.Rng.from_seed(1)
+    let tiny = screen(30, 8)
+    app.draw_frame(mut tiny, mut rng, today())
+    assert tiny.text().contains("pane too small")
+    let usable = screen(40, 12)
+    app.draw_frame(mut usable, mut rng, today())
+    assert !usable.text().contains("pane too small")
+}
+
+test "the bar counts down to the new year" {
+    let now = moment(2026, 12, 31, 23, 12, WIB)
+    let app = plain_app(true, now)
+    let _ = shown(mut app, now)
+    assert app.state.greeting is .Some(greeting) && greeting.text == "2027 in 00:48"
+}
+
+test "the moon is waning gibbous on Halloween 2026" {
+    let phase = weathrz.astro.moon_phase(moment(2026, 10, 31, 14, 0, 0).utc)
+    assert phase >= 0.6 && phase < 0.75
+}
+
+test "a set clock overrides the simulated daylight" {
+    let now = moment(2026, 10, 31, 21, 0, CET)
+    let dated = plain_app(true, now)
+    let _ = shown(mut dated, now)
+    assert !dated.state.weather_conditions.sun.is_day
+    assert dated.state.current_weather is .Some(weather) && !weather.sun.is_day
+    let plain = plain_app(false, now)
+    let _ = shown(mut plain, now)
+    assert plain.state.weather_conditions.sun.is_day
+}
+
+/// Draws up to 1500 frames until one is `done`, and answers it.
+priv fn frame_until(mut app: App, now: Now, done: |str| -> bool) -> str {
+    let r = screen(110, 32)
+    let rng = weathrz.rng.Rng.from_seed(7)
+    for _ in 0..1500 {
+        app.draw_frame(mut r, mut rng, now)
+        let text = r.text()
+        if done(text) { return text }
+    }
+    "the frame never showed what the recording waits for"
+}
+
+/// Where the first line that has one of `marks` has it, if that is near the middle.
+priv fn in_the_middle(text: str, marks: [str]) -> bool {
+    for line in text.lines() {
+        for mark in marks {
+            if line.contains(mark) {
+                let at = line.find(mark) ?? 0
+                return at >= 30 && at < 80
+            }
+        }
+    }
+    false
+}
+
+priv fn halloween(hour: u32) -> Now { moment(2026, 10, 31, hour, 0, CET) }
+
+test "Halloween night looks as recorded" {
+    let app = quiet_app(110, 32, weathrz.animation.FlyerSettings.new(), false, halloween(21))
+    let text = frame_until(mut app, halloween(21), { text => in_the_middle(text, [",_,"]) })
+    assert text.contains("( ^  ^ )") && text.contains("\u{f0bbf} Happy Halloween")
+    assert text == HALLOWEEN_NIGHT
+}
+
+test "Halloween day looks as recorded" {
+    let app = quiet_app(110, 32, weathrz.animation.FlyerSettings.new(), false, halloween(10))
+    let text = frame_until(mut app, halloween(10), { _ => true })
+    assert text.contains("( ^  ^ )") && !text.contains(",_,")
+    assert text == HALLOWEEN_DAY
+}
+
+test "the witch crosses as recorded" {
+    let app = quiet_app(110, 32, weathrz.animation.FlyerSettings.new(), false, halloween(21))
+    let text = frame_until(mut app, halloween(21), { text => in_the_middle(text, ["<===<<<", ">>>===>"]) })
+    assert text == HALLOWEEN_WITCH
+}
+
+priv fn preview(id: str) -> weathrz.animation.FlyerSettings {
+    weathrz.animation.FlyerSettings { preview: .Some(id.clone()), ..weathrz.animation.FlyerSettings.new() }
+}
+
+test "the caped hero by day looks as recorded" {
+    let app = quiet_app(110, 32, preview("caped-hero"), false, today())
+    let text = frame_until(mut app, today(), { text => in_the_middle(text, ["* =="]) })
+    assert text == CAPED_HERO_BY_DAY
+}
+
+priv fn biker_at_the_moon(text: str) -> bool {
+    let lines = text.split("\n")
+    for row in 0..lines.len() {
+        if !lines[row].contains("_..._") { continue }
+        if row + 1 >= lines.len() || !lines[row + 1].contains("*@*") { return false }
+        let left = weathrz.util.less64(lines[row].find("_..._") ?? 0, 7)
+        let biker = lines[row + 1].find("*@*") ?? 0
+        return biker >= left && biker <= left + 12
+    }
+    false
+}
+
+test "the moon biker crosses the full moon as recorded" {
+    let now = moment(2026, 10, 26, 21, 0, CET)
+    let app = quiet_app(110, 32, preview("moon-biker"), false, now)
+    assert frame_until(mut app, now, biker_at_the_moon) == MOON_BIKER_CROSSING_THE_FULL_MOON
+}
+
+test "the kite at twenty km/h looks as recorded" {
+    let app = quiet_app(110, 32, weathrz.animation.FlyerSettings.new(), true, today())
+    blow(mut app, 20.0)
+    let text = frame_until(mut app, today(), { text =>
+        let lines = text.split("\n")
+        let kite = lines[8].rfind("/\\") ?? 0
+        kite > 80 && lines[25].contains("+-|")
+    })
+    assert text == KITE_AT_TWENTY_KMH
+}
+
+test "a short pane has no flyers or kite" {
+    let app = quiet_app(110, 20, preview("caped-hero"), true, today())
+    blow(mut app, 20.0)
+    let r = screen(110, 20)
+    let rng = weathrz.rng.Rng.from_seed(7)
+    for _ in 0..900 { app.draw_frame(mut r, mut rng, today()) }
+    let text = r.text()
+    assert !text.contains("* ==") && !text.contains("+-|")
+    assert text == SHORT_PANE_HAS_NO_FLYERS_OR_KITE
+}
+
+/// Draws `frames` frames at a size; a trap would fail the test.
+priv fn survives(mut app: App, width: u16, height: u16, frames: u64, mut rng: weathrz.rng.Rng, now: Now) -> str {
+    let r = screen(width, height)
+    for _ in 0..frames { app.draw_frame(mut r, mut rng, now) }
+    r.text()
+}
+
+const PANES: [(u16, u16); 4] = [(20, 5), (40, 10), (70, 20), (80, 24)]
+
+test "the kite never traps on small or resized panes" {
+    let rng = weathrz.rng.Rng.from_seed(10)
+    for (width, height) in PANES {
+        let app = quiet_app(width, height, weathrz.animation.FlyerSettings.new(), true, today())
+        blow(mut app, 30.0)
+        let _ = survives(mut app, width, height, 1200, mut rng, today())
+    }
+    let app = quiet_app(110, 32, weathrz.animation.FlyerSettings.new(), true, today())
+    blow(mut app, 30.0)
+    assert survives(mut app, 110, 32, 400, mut rng, today()).contains("+-|")
+    app.resize(20, 5)
+    let _ = survives(mut app, 20, 5, 600, mut rng, today())
+}
+
+test "small and resized panes never trap" {
+    let rng = weathrz.rng.Rng.from_seed(9)
+    for (width, height) in PANES {
+        let app = quiet_app(width, height, weathrz.animation.FlyerSettings.new(), false, halloween(21))
+        let _ = survives(mut app, width, height, 1200, mut rng, halloween(21))
+    }
+    let app = quiet_app(110, 32, weathrz.animation.FlyerSettings.new(), false, halloween(21))
+    let _ = survives(mut app, 110, 32, 1000, mut rng, halloween(21))
+    app.resize(20, 5)
+    let _ = survives(mut app, 20, 5, 600, mut rng, halloween(21))
+}
+
+test "the details card sits over the scene" {
+    let app = quiet_app(110, 32, weathrz.animation.FlyerSettings.new(), false, today())
+    assert !app.press('i', false, today())
+    let text = shown(mut app, today())
+    for part in ["+- details -", "Clear · 20.0°C", "10.0 km/h from the SW", "| Sun       rise ", "waxing gibbous"] {
+        assert text.contains(part)
+    }
+}
+
+/// An app whose IP check has found it is somewhere else.
+priv fn misplaced(move app: App, latitude: f64, longitude: f64, city: str) -> App {
+    let place = app.state.location
+    let check = weathrz.location_check.IpCheck.new((place.latitude, place.longitude), "here")
+    check.answered(weathrz.geolocation.GeoLocation { latitude, longitude, city: .Some(city.clone()) }, today().ns)
+    app.ip_check = move check
+    app
+}
+
+test "the location question goes away by itself, and its keys mean what they did before" {
+    let app = misplaced(plain_app(false, today()), 1.29, 103.85, "Singapore")
+    assert shown(mut app, today()).contains("[c] keep here")
+    let later = Now { ns: today().ns + 31_000_000_000, ..today() }
+    assert !shown(mut app, later).contains("[c] keep here")
+    assert !app.press('i', false, later)
+    assert app.details_open && app.state.location.latitude != 1.29
+}
+
+test "switching to the IP location moves the app and keeps the AQI preview" {
+    let options = Options { aqi: .Some(175), ..choose(false, false) }
+    let app = misplaced(build(weathrz.config.Config {}, move options, 110, 32, today()), 1.29, 103.85, "Singapore")
+    assert !app.press('i', false, today())
+    assert app.state.location.latitude == 1.29 && app.state.location.longitude == 103.85
+    assert app.state.city_name == .Some("Singapore")
+    assert app.state.air_quality is .Some(reading) && reading.us_aqi == 175
+    assert app.state.current_weather is .Some(_)
+    app.state.update_cached_info(today().real)
+    assert !app.state.cached_weather_info.contains("Loading")
+}
+
+test "switching to the IP location brings that country's holidays" {
+    let app = plain_app(false, today())
+    app.state.location = weathrz.weather.WeatherLocation { latitude: -6.2088, longitude: 106.8456 }
+    app.events = weathrz.events.EventSettings.new()
+    app.events.locate(-6.2088, 106.8456)
+    assert app.events.country == .Some("ID")
+    let app = misplaced(move app, 3.15, 101.69, "Kuala Lumpur")
+    assert !app.press('i', false, today())
+    assert app.events.country == .Some("MY")
+}
+
+test "the AQI preview is a fixed reading that is never fetched" {
+    let app = build(weathrz.config.Config {}, Options { aqi: .Some(175), ..choose(false, false) }, 110, 32, today())
+    assert app.state.air_quality == .Some(weathrz.weather.AirQuality { us_aqi: 175 })
+    let asks = app.take_asks()
+    assert asks.air is .None && asks.weather is .None
+}
+
+priv fn online_app() -> App {
+    let rng = weathrz.rng.Rng.from_seed(99)
+    App.new(weathrz.config.Config {}, choose(false, false), .None, tokyo_night(), 110, 32, today(), mut rng)
+}
+
+test "answers to replaced requests are dropped" {
+    let app = online_app()
+    assert app.take_asks().weather is .Some(first) && first.turn == 1 && !first.fresh
+    assert !app.press('r', false, today())
+    assert app.take_asks().weather is .Some(second) && second.turn == 2 && second.fresh
+    app.receive(weathrz.updates.Answer { turn: 1, reading: .Weather { data: saved_reading() } }, .None, today())
+    assert app.state.current_weather is .None
+    app.receive(weathrz.updates.Answer { turn: 2, reading: .Weather { data: saved_reading() } }, .None, today())
+    assert temperature(app) == .Some(29.0)
+}
+
+test "refreshing twice in five seconds asks once" {
+    let app = online_app()
+    let _ = app.take_asks()
+    assert !app.press('r', false, today())
+    assert app.take_asks().weather is .Some(_)
+    assert !app.press('r', false, today())
+    assert app.take_asks().weather is .None
+    assert !app.press('r', false, Now { ns: today().ns + 5_000_000_000, ..today() })
+    assert app.take_asks().weather is .Some(_)
+}
